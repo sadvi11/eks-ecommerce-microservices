@@ -1,0 +1,124 @@
+name: Nightly teardown
+
+# A cluster left running costs ~$0.22/hour - about $5 a day. The realistic
+# failure is not overspending on purpose, it is walking away and forgetting.
+#
+# This runs in GitHub's cloud, so it works whether or not a laptop is awake.
+# It caps the worst case at roughly one day of runtime (~$5) instead of
+# however long it takes somebody to notice.
+#
+# It is a no-op when nothing is deployed, so it is safe to leave enabled
+# forever.
+
+on:
+  schedule:
+    # 07:00 UTC = midnight Mountain. After any plausible demo, before a new day
+    # of billing starts.
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "destroy" to tear down right now'
+        required: true
+        default: ""
+
+permissions:
+  id-token: write   # OIDC federation - no stored AWS key, same as everywhere
+  contents: read
+
+jobs:
+  teardown:
+    name: Destroy anything still running
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Repository variable KEEP_ALIVE=true pauses this - for when a cluster
+      # is deliberately up overnight, e.g. an interview demo tomorrow morning.
+      # It is a variable rather than a secret so its state is visible.
+      - name: Check the keep-alive flag
+        id: guard
+        run: |
+          if [ "${{ vars.KEEP_ALIVE }}" = "true" ]; then
+            echo "run=false" >> $GITHUB_OUTPUT
+            echo "::warning::KEEP_ALIVE is true - skipping teardown. The cluster keeps billing at ~\$0.22/hour (~\$5/day). Unset it when you are done."
+          else
+            echo "run=true" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Check AWS is configured
+        id: aws
+        if: steps.guard.outputs.run == 'true'
+        run: |
+          if [ -n "${{ secrets.AWS_DEPLOY_ROLE_ARN }}" ]; then
+            echo "configured=true" >> $GITHUB_OUTPUT
+          else
+            echo "configured=false" >> $GITHUB_OUTPUT
+            echo "::notice::AWS_DEPLOY_ROLE_ARN not set - nothing to tear down. See docs/cost.md to enable this safety net."
+          fi
+
+      - name: Authenticate via OIDC
+        if: steps.guard.outputs.run == 'true' && steps.aws.outputs.configured == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: nightly-teardown
+          aws-region: ca-central-1
+
+      - name: Is anything actually running?
+        id: check
+        if: steps.guard.outputs.run == 'true' && steps.aws.outputs.configured == 'true'
+        run: |
+          n=$(aws eks list-clusters --region ca-central-1 \
+                --query "length(clusters[?@=='robot-shop'])" --output text)
+          echo "found=$n" >> $GITHUB_OUTPUT
+          if [ "$n" = "0" ]; then
+            echo "No cluster. Nothing to do, nothing billing."
+          else
+            echo "::warning::robot-shop cluster is up and billing. Tearing it down."
+          fi
+
+      - uses: azure/setup-helm@v4
+        if: steps.check.outputs.found != '0' && steps.check.outputs.found != ''
+        with:
+          version: v3.16.2
+
+      - uses: hashicorp/setup-terraform@v3
+        if: steps.check.outputs.found != '0' && steps.check.outputs.found != ''
+        with:
+          terraform_version: 1.9.8
+
+      - name: Tear down
+        if: steps.check.outputs.found != '0' && steps.check.outputs.found != ''
+        run: |
+          aws eks update-kubeconfig --region ca-central-1 --name robot-shop || true
+          # Ingress first: the ALB is created by the in-cluster controller and
+          # is invisible to Terraform. Destroying the cluster first strands it,
+          # and an orphaned ALB bills ~$18/month with nothing referencing it.
+          CLUSTER_NAME=robot-shop AWS_REGION=ca-central-1 ./scripts/teardown.sh
+
+      # Runs even when nothing was deployed, because the resources that
+      # actually get forgotten are the ones no `terraform state` lists.
+      - name: Sweep for orphans that bill on their own
+        if: steps.guard.outputs.run == 'true' && steps.aws.outputs.configured == 'true'
+        run: |
+          R=ca-central-1
+          echo "| Resource | Count | Cost if left |"  >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|---|"                        >> $GITHUB_STEP_SUMMARY
+          alb=$(aws elbv2 describe-load-balancers --region $R --query "length(LoadBalancers[?contains(LoadBalancerName,'k8s-robotsho')])" --output text 2>/dev/null || echo 0)
+          nat=$(aws ec2 describe-nat-gateways --region $R --filter Name=state,Values=available --query 'length(NatGateways)' --output text 2>/dev/null || echo 0)
+          vol=$(aws ec2 describe-volumes --region $R --filters Name=status,Values=available --query 'length(Volumes)' --output text 2>/dev/null || echo 0)
+          eip=$(aws ec2 describe-addresses --region $R --query "length(Addresses[?AssociationId==null])" --output text 2>/dev/null || echo 0)
+          eks=$(aws eks list-clusters --region $R --query 'length(clusters)' --output text 2>/dev/null || echo 0)
+          echo "| EKS clusters | $eks | \$73/mo each |"        >> $GITHUB_STEP_SUMMARY
+          echo "| Orphaned ALBs | $alb | ~\$18/mo each |"      >> $GITHUB_STEP_SUMMARY
+          echo "| NAT gateways | $nat | ~\$32/mo each |"       >> $GITHUB_STEP_SUMMARY
+          echo "| Unattached EBS volumes | $vol | ~\$0.08/GB/mo |" >> $GITHUB_STEP_SUMMARY
+          echo "| Idle elastic IPs | $eip | ~\$3.60/mo each |" >> $GITHUB_STEP_SUMMARY
+          total=$((eks + alb + nat + vol + eip))
+          if [ "$total" != "0" ]; then
+            echo "::warning::$total billable resource(s) still present - see the job summary"
+          else
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "**Account is clean. Nothing billing.**" >> $GITHUB_STEP_SUMMARY
+          fi

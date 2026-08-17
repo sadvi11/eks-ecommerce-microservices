@@ -169,11 +169,24 @@ EBS (4x gp3)        ~$3/mo
                    ~$162/mo left running  ·  ~$0.22/hour
 ```
 
-**Build it, demo it, tear it down the same day: about $2.**
+**Build it, demo it, tear it down the same day: about $0.20.**
+A $5 budget is roughly 22 hours of uptime — about twenty demo cycles.
 
-`make cost` prints this. `make up` refuses to run until you type `yes`. Nodes
-default to **SPOT** — every workload here is stateless or backed by a volume
-that survives the node. Full breakdown and the levers in [docs/cost.md](docs/cost.md).
+Four independent guardrails, because the real risk is forgetting rather than
+overspending on purpose:
+
+| Guardrail | What it does |
+|---|---|
+| **AWS budget** | $5 scoped to this project's tag; alerts at 50% actual, **80% forecast**, 100% actual. The forecast alert fires on run rate, before the money is spent |
+| **[Nightly teardown](.github/workflows/nightly-teardown.yml)** | Destroys everything daily at 07:00 UTC. Runs in GitHub's cloud, so it works with your laptop shut — worst case is ~1 day (~$5), not a forgotten week (~$37). No-op when nothing is deployed |
+| **`make down`** | Verifies rather than assumes — checks for surviving clusters, ALBs, NAT gateways, unattached volumes and idle IPs |
+| **`make spend`** | Month-to-date cost, plus what is running right now |
+
+`make up` prints the hourly rate and refuses until you type `yes`. Nodes
+default to **SPOT**. Full breakdown in [docs/cost.md](docs/cost.md).
+
+**Or spend nothing at all:** `make kind-up` runs the entire 13-workload stack
+locally on kind, using the same chart. That is what CI does on every commit.
 
 ---
 

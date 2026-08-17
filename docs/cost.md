@@ -52,6 +52,47 @@ non-zero if any survived.
 The last row is the only one that matters for a portfolio project. Everything
 here is codified — `make up` rebuilds it in about twenty minutes.
 
+## Staying under $5
+
+$5 is roughly **22 hours** of cluster uptime. That is about twenty full
+build-demo-teardown cycles, or one forgotten weekend. The budget is not the
+constraint; forgetting is.
+
+| | |
+|---|---|
+| Build, look around, tear down | **~$0.20** |
+| Left up overnight (12h) | **~$2.60** |
+| Left up one full day | **~$5.30 - the whole budget** |
+| Left up a week | **~$37** |
+
+Four layers, so no single one has to work:
+
+**1. AWS budget alert.** Set `budget_alert_email` and Terraform creates a $5
+budget scoped to `CostCenter=portfolio`, alerting at 50% actual, **80%
+forecast** and 100% actual. The forecast alert is the one that matters - it
+fires on run rate, so a cluster still up on day two triggers it before the
+money is gone rather than after.
+
+**2. Nightly teardown.** `.github/workflows/nightly-teardown.yml` destroys
+everything at 07:00 UTC daily. It runs in GitHub's cloud, so it works with
+your laptop shut. Worst case exposure becomes about one day (~$5) instead of
+however long until somebody notices. It is a no-op when nothing is deployed,
+so leaving it on costs nothing. Set repository variable `KEEP_ALIVE=true` to
+pause it for a demo - and unset it afterwards, because it warns but obeys.
+
+**3. `make down` verifies.** It does not trust `terraform destroy`. It checks
+for surviving clusters, ALBs, NAT gateways, unattached volumes and idle IPs,
+and exits non-zero if any remain.
+
+**4. `make spend`.** Month-to-date cost for this project's tag, plus whether
+anything is running right now.
+
+### The honest risk
+
+The one thing none of this prevents is deploying and then losing internet
+access for a week. If that worries you, do not run `make up` at all - `make
+kind-up` runs the entire stack locally for free, and it is the same chart.
+
 ## Guardrails in this repo
 
 - `make cost` prints the run rate before anything is provisioned

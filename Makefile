@@ -50,11 +50,34 @@ cost: ## Print the run-rate before you build anything
 
 .PHONY: up
 up: ## Create the EKS cluster (COSTS MONEY - read docs/cost.md)
-	@echo "This provisions billable AWS infrastructure (~\$$0.22/hour)."
-	@read -p "Type yes to continue: " ok && [ "$$ok" = "yes" ]
+	@echo ""
+	@echo "  ####################################################################"
+	@echo "  #  This provisions billable AWS infrastructure.                    #"
+	@echo "  #                                                                  #"
+	@echo "  #    ~\$$0.22 / hour        ~\$$5.30 / day        ~\$$164 / month     #"
+	@echo "  #                                                                  #"
+	@echo "  #  A \$$5 budget is about 22 hours of uptime. A demo costs ~\$$0.20;  #"
+	@echo "  #  forgetting about it for a day costs the whole budget.           #"
+	@echo "  #                                                                  #"
+	@echo "  #  Protections in place:                                           #"
+	@echo "  #    - AWS budget alert at 50/80/100%% (set budget_alert_email)      #"
+	@echo "  #    - Nightly teardown workflow caps exposure at ~1 day           #"
+	@echo "  #    - 'make down' verifies nothing survives                       #"
+	@echo "  #                                                                  #"
+	@echo "  #  WHEN YOU ARE DONE:  make down                                   #"
+	@echo "  ####################################################################"
+	@echo ""
+	@read -p "  Type yes to continue: " ok && [ "$$ok" = "yes" ]
 	terraform -chdir=terraform init
 	terraform -chdir=terraform apply -auto-approve
 	./scripts/bootstrap-addons.sh
+	@echo ""
+	@echo "  Cluster is up and billing. Started at $$(date '+%H:%M')."
+	@echo "  Run 'make down' when finished. 'make spend' shows the bill so far."
+
+.PHONY: spend
+spend: ## What has this project actually cost this month?
+	@./scripts/spend.sh
 
 .PHONY: deploy
 deploy: ## Deploy the app to EKS
