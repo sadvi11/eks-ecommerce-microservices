@@ -130,7 +130,17 @@ spec:
               # filesystem. It failed with
               #   Can't create directory '/data/mysql/' (Errcode: 17 - File exists)
               # which reads like a permissions problem and is not one.
-              mountPath: {{ $cfg.emptyDir | default (required (printf "data.%s.persistence.mountPath is required" $name) (and $cfg.persistence $cfg.persistence.mountPath)) }}
+              {{- /* An explicit if/else rather than
+                       emptyDir | default (required ...)
+                     Go templates evaluate every argument before applying
+                     `default`, so `required` fired even when emptyDir was set
+                     and the chart refused to render. `default` does not
+                     short-circuit. */}}
+              {{- if $cfg.emptyDir }}
+              mountPath: {{ $cfg.emptyDir }}
+              {{- else }}
+              mountPath: {{ required (printf "data.%s.persistence.mountPath is required" $name) $cfg.persistence.mountPath }}
+              {{- end }}
           {{- end }}
       {{- if or (and $cfg.persistence $cfg.persistence.enabled) $cfg.emptyDir }}
       volumes:
