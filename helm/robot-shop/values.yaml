@@ -52,6 +52,14 @@ services:
     # nginx needs to write its cache and pid; the image is not built for a
     # fully read-only root. Documented rather than silently dropped.
     readOnlyRootFilesystem: false
+    # EXCEPTION - requires uid 0. Verified in CI, not assumed: the container
+    # fails with
+    #   exec: "/root/entrypoint.sh": stat: permission denied
+    # because the entrypoint lives in /root, mode 0700, owned by root. No
+    # other uid can read it. Fixing this properly means rebuilding the image
+    # with the entrypoint outside /root - upstream work, listed in the
+    # README's limits rather than pretended away.
+    runAsRoot: true
 
   # -------------------------------------------------------------------------
   # Tier 2 - application / logic
@@ -118,6 +126,9 @@ services:
     tier: application
     image: rs-ratings
     port: 80
+    # EXCEPTION - Apache binds port 80, which is privileged, and the image
+    # drops to www-data itself after binding.
+    runAsRoot: true
     replicas: 1
     language: php
     dependsOn: [mysql, catalogue]
@@ -163,6 +174,9 @@ data:
     tier: data
     image: rs-mysql-db
     port: 3306
+    # EXCEPTION - the entrypoint chowns the data directory before dropping to
+    # the mysql user, which requires uid 0 at start.
+    runAsRoot: true
     persistence:
       enabled: true
       size: 2Gi

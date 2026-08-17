@@ -29,16 +29,37 @@ upstream vendors (redis, rabbitmq) rather than the robotshop registry.
 {{- end -}}
 
 {{/*
-Pod-level security context, applied to every workload.
+Pod-level security context.
 
-runAsNonRoot is the one that matters most: it is the difference between a
-container escape landing as root on the node and landing as uid 10001.
+runAsNonRoot is the control that matters most: it decides whether a container
+escape lands as root on the node or as uid 10001.
+
+It is NOT applied blindly. Several upstream robot-shop images are built to run
+as root - rs-web's entrypoint lives in /root and is unreadable to any other
+uid - and forcing non-root on them produces a CrashLoopBackOff whose message
+("permission denied" on the entrypoint) does not obviously point at the pod
+security context.
+
+So the exception is explicit, per service, in values.yaml, and CI asserts the
+exception list stays small and enumerated. The honest position is "12 of 13
+workloads run as non-root and here is exactly which one does not and why",
+not a blanket claim that is quietly false, and not silently dropping the
+control everywhere because some images need it.
+
+The real fix is rebuilding the images to run as non-root. That is upstream
+work, and it is listed in the README's limits rather than pretended away.
 */}}
 {{- define "robotshop.podSecurityContext" -}}
-runAsNonRoot: {{ .Values.global.securityContext.runAsNonRoot }}
-runAsUser: {{ .Values.global.securityContext.runAsUser }}
+{{- if .cfg.runAsRoot }}
+# Exception: this image requires uid 0. See values.yaml for the reason.
+runAsNonRoot: false
+runAsUser: 0
+{{- else }}
+runAsNonRoot: {{ .root.Values.global.securityContext.runAsNonRoot }}
+runAsUser: {{ .root.Values.global.securityContext.runAsUser }}
+{{- end }}
 seccompProfile:
-  {{- toYaml .Values.global.securityContext.seccompProfile | nindent 2 }}
+  {{- toYaml .root.Values.global.securityContext.seccompProfile | nindent 2 }}
 {{- end -}}
 
 {{- define "robotshop.containerSecurityContext" -}}

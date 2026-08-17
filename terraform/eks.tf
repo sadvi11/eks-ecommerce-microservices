@@ -92,7 +92,7 @@ resource "aws_iam_role_policy_attachment" "node" {
 }
 
 resource "aws_launch_template" "node" {
-  name_prefix   = "${var.cluster_name}-node-"
+  name_prefix            = "${var.cluster_name}-node-"
   update_default_version = true
 
   block_device_mappings {

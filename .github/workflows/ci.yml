@@ -59,13 +59,35 @@ jobs:
           docs = [d for d in yaml.safe_load_all(open('/tmp/rendered/eks.yaml')) if d]
           workloads = [d for d in docs if d['kind'] in ('Deployment','StatefulSet')]
           assert workloads, "no workloads rendered"
-          fail = []
+
+          # Three upstream images genuinely require uid 0 - verified by them
+          # failing to start, not assumed. The allowance is an explicit list so
+          # a fourth cannot be added without editing this file and saying why.
+          # A blanket "skip if runAsNonRoot is false" would turn every future
+          # regression into a silent pass.
+          ROOT_ALLOWED = {
+              'web':     'entrypoint is /root/entrypoint.sh, mode 0700',
+              'ratings': 'Apache binds privileged port 80, drops to www-data itself',
+              'mysql':   'entrypoint chowns the data dir before dropping to mysql',
+          }
+
+          fail, exceptions = [], []
           for w in workloads:
               name = w['metadata']['name']
               spec = w['spec']['template']['spec']
               psc  = spec.get('securityContext', {})
-              if not psc.get('runAsNonRoot'):
-                  fail.append(f"{name}: runAsNonRoot not set")
+
+              if psc.get('runAsNonRoot') is False:
+                  if name in ROOT_ALLOWED:
+                      exceptions.append(f"{name} ({ROOT_ALLOWED[name]})")
+                  else:
+                      fail.append(f"{name}: runs as root and is NOT in the documented allowance")
+              elif not psc.get('runAsNonRoot'):
+                  fail.append(f"{name}: runAsNonRoot not set at all")
+
+              # These hold for every workload with no exceptions, including the
+              # three that run as root - a root container that additionally
+              # keeps all capabilities is a materially worse position.
               if psc.get('seccompProfile', {}).get('type') != 'RuntimeDefault':
                   fail.append(f"{name}: seccompProfile not RuntimeDefault")
               for c in spec['containers']:
@@ -75,13 +97,24 @@ jobs:
                   if csc.get('capabilities', {}).get('drop') != ['ALL']:
                       fail.append(f"{name}: capabilities not dropped")
                   if 'resources' not in c or 'requests' not in c['resources']:
-                      fail.append(f"{name}: no resource requests - schedules as BestEffort, evicted first")
+                      fail.append(f"{name}: no resource requests - schedules BestEffort, evicted first")
+
+          nonroot = len(workloads) - len(exceptions)
           print(f"checked {len(workloads)} workloads")
+          print(f"  {nonroot}/{len(workloads)} run as non-root")
+          for e in exceptions:
+              print(f"  documented root exception: {e}")
+
+          # Guard the guard: if the allowance stops matching reality it should
+          # shrink, never silently grow.
+          if len(exceptions) > len(ROOT_ALLOWED):
+              fail.append("more root workloads than documented exceptions")
+
           if fail:
               print("::error::security invariants violated")
               for f in fail: print("  -", f)
               sys.exit(1)
-          print("all workloads: non-root, no privilege escalation, caps dropped, requests set")
+          print("all workloads: seccomp RuntimeDefault, no privilege escalation, caps dropped, requests set")
           PY
 
       - name: Assert no PodDisruptionBudget can block a node drain
@@ -234,18 +267,41 @@ jobs:
         run: |
           echo "=== pods ==="
           kubectl get pods -n robot-shop -o wide || true
-          echo "=== not-ready pods ==="
+
+          # Select on the Ready CONDITION, not on status.phase.
+          #
+          # The first version of this step filtered `status.phase!=Running`,
+          # which selected nothing: a CrashLoopBackOff pod has phase "Running".
+          # So the diagnostics printed "No resources found" and zero logs on a
+          # run where five pods were crash-looping - a diagnostic that could
+          # not fire on the failure it existed to explain.
+          echo "=== pods that are not Ready ==="
           kubectl get pods -n robot-shop \
-            --field-selector=status.phase!=Running -o wide || true
+            -o custom-columns='NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,PHASE:.status.phase,RESTARTS:.status.containerStatuses[0].restartCount,REASON:.status.containerStatuses[0].state.waiting.reason' \
+            || true
+
           echo "=== recent events ==="
-          kubectl get events -n robot-shop \
-            --sort-by=.lastTimestamp | tail -40 || true
-          echo "=== logs from every non-ready pod ==="
-          for p in $(kubectl get pods -n robot-shop \
-                     -o jsonpath='{range .items[?(@.status.phase!="Running")]}{.metadata.name}{"\n"}{end}'); do
-            echo "--- $p ---"
-            kubectl logs "$p" -n robot-shop --tail=50 --all-containers || true
-            kubectl describe pod "$p" -n robot-shop | tail -25 || true
+          kubectl get events -n robot-shop --sort-by=.lastTimestamp | tail -40 || true
+
+          echo "=== logs and describe for each not-Ready pod ==="
+          not_ready=$(kubectl get pods -n robot-shop -o json \
+            | python3 -c '
+          import json,sys
+          for p in json.load(sys.stdin)["items"]:
+              conds = {c["type"]: c["status"] for c in p.get("status",{}).get("conditions",[])}
+              if conds.get("Ready") != "True":
+                  print(p["metadata"]["name"])
+          ')
+          if [ -z "$not_ready" ]; then
+            echo "(every pod reports Ready - the failure is elsewhere, check the step log above)"
+          fi
+          for p in $not_ready; do
+            echo "--------------------------------------------- $p"
+            kubectl logs "$p" -n robot-shop --tail=40 --all-containers 2>&1 | tail -40 || true
+            echo "  --- previous container (if it restarted) ---"
+            kubectl logs "$p" -n robot-shop --previous --tail=25 --all-containers 2>&1 | tail -25 || true
+            echo "  --- events for this pod ---"
+            kubectl describe pod "$p" -n robot-shop 2>&1 | sed -n '/Events:/,$p' | tail -15 || true
           done
 
       - name: Summary

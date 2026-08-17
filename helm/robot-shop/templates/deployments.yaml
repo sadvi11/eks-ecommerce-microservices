@@ -25,7 +25,7 @@ spec:
         {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 8 }}
     spec:
       securityContext:
-        {{- include "robotshop.podSecurityContext" $ | nindent 8 }}
+        {{- include "robotshop.podSecurityContext" (dict "cfg" $cfg "root" $) | nindent 8 }}
       {{- if gt (int ($cfg.replicas | default 1)) 1 }}
       # Spread replicas across nodes. Without this the scheduler may place
       # both replicas of a two-replica service on one node, and the redundancy

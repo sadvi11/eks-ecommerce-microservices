@@ -28,7 +28,7 @@ spec:
         {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 8 }}
     spec:
       securityContext:
-        {{- include "robotshop.podSecurityContext" $ | nindent 8 }}
+        {{- include "robotshop.podSecurityContext" (dict "cfg" $cfg "root" $) | nindent 8 }}
       containers:
         - name: {{ $name }}
           image: {{ include "robotshop.image" (dict "cfg" $cfg "root" $) }}
@@ -92,7 +92,7 @@ spec:
         {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 8 }}
     spec:
       securityContext:
-        {{- include "robotshop.podSecurityContext" $ | nindent 8 }}
+        {{- include "robotshop.podSecurityContext" (dict "cfg" $cfg "root" $) | nindent 8 }}
       containers:
         - name: {{ $name }}
           image: {{ include "robotshop.image" (dict "cfg" $cfg "root" $) }}
