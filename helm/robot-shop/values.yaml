@@ -179,6 +179,7 @@ data:
     persistence:
       enabled: true
       size: 2Gi
+      mountPath: /data/db      # mongod --dbpath
     resources:
       requests: { cpu: 100m, memory: 256Mi }
       limits:   { memory: 512Mi }
@@ -198,6 +199,11 @@ data:
     persistence:
       enabled: true
       size: 2Gi
+      # This image sets datadir to /data/mysql, not the MySQL default
+      # /var/lib/mysql. Mounting anywhere else leaves the real datadir on the
+      # container filesystem, so the data does not persist AND initialisation
+      # fails against the directory already baked into the image.
+      mountPath: /data/mysql
     resources:
       requests: { cpu: 100m, memory: 512Mi }
       limits:   { memory: 1Gi }
@@ -213,6 +219,7 @@ data:
     persistence:
       enabled: true
       size: 1Gi
+      mountPath: /data          # redis dir
     resources:
       requests: { cpu: 50m, memory: 64Mi }
       limits:   { memory: 128Mi }

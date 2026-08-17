@@ -51,7 +51,7 @@ spec:
           {{- if $cfg.persistence.enabled }}
           volumeMounts:
             - name: data
-              mountPath: /data
+              mountPath: {{ required (printf "data.%s.persistence.mountPath is required" $name) $cfg.persistence.mountPath }}
           {{- end }}
   {{- if $cfg.persistence.enabled }}
   volumeClaimTemplates:
@@ -124,7 +124,13 @@ spec:
           {{- if and $cfg.persistence $cfg.persistence.enabled }}
           volumeMounts:
             - name: data
-              mountPath: /data/db
+              # Per service. This was hardcoded to /data/db - MongoDB's path -
+              # for every database, so MySQL's volume was mounted somewhere it
+              # never looks while its real datadir stayed on the container
+              # filesystem. It failed with
+              #   Can't create directory '/data/mysql/' (Errcode: 17 - File exists)
+              # which reads like a permissions problem and is not one.
+              mountPath: {{ required (printf "data.%s.persistence.mountPath is required" $name) $cfg.persistence.mountPath }}
           {{- end }}
       {{- if and $cfg.persistence $cfg.persistence.enabled }}
       volumes:
