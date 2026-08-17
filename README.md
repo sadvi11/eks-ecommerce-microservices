@@ -39,6 +39,57 @@ throwaway kind cluster, on every push. That matters: the usual version of this
 project is verified once, screenshotted, and the cluster is deleted the same
 day — after which nothing re-checks that it still works.
 
+
+## What the pipeline actually prints
+
+Real output from the [latest CI run](https://github.com/sadvi11/eks-ecommerce-microservices/actions).
+Every commit stands the whole stack up on a throwaway cluster:
+
+```console
+deployment "cart"       successfully rolled out
+deployment "catalogue"  successfully rolled out
+deployment "dispatch"   successfully rolled out
+deployment "mongodb"    successfully rolled out
+deployment "mysql"      successfully rolled out
+deployment "payment"    successfully rolled out
+deployment "rabbitmq"   successfully rolled out
+deployment "ratings"    successfully rolled out
+deployment "shipping"   successfully rolled out
+deployment "user"       successfully rolled out
+deployment "web"        successfully rolled out
+statefulset "redis"     successfully rolled out
+```
+
+Then it crosses the tier boundaries, because a pod being Ready only proves a
+TCP port is open - not that presentation can reach application, or application
+can reach data:
+
+```console
+presentation tier:
+  web serves the storefront              ok
+application tier:
+  catalogue lists products               ok
+  catalogue reaches mongodb              ok
+  shipping reaches mysql                 ok
+presentation -> application via web proxy:
+  web proxies to catalogue               ok
+```
+
+And then the part that is a test rather than an assertion — it **deletes the
+Redis pod** and checks the cart came back:
+
+```console
+wrote cart key, deleting the pod
+pod "redis-0" deleted
+after restart, cart key = '2-robots'
+PERSISTENCE CONFIRMED: cart survived pod deletion
+```
+
+**Why that matters:** the reason Redis is a StatefulSet with a volume rather
+than an in-process cache is precisely that a cart must survive a restart. If
+that is the claim, the test has to actually restart it.
+
+
 ---
 
 ## Architecture
