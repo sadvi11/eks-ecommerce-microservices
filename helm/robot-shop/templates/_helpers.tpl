@@ -62,10 +62,42 @@ seccompProfile:
   {{- toYaml .root.Values.global.securityContext.seccompProfile | nindent 2 }}
 {{- end -}}
 
+{{/*
+Container security context: drop ALL capabilities, then add back only the
+specific ones an image demonstrably needs.
+
+This is where the first two CI runs actually failed, and the cause was subtler
+than "the image needs root".
+
+`runAsUser: 0` with `capabilities: drop: [ALL]` does NOT give you root. It
+gives you a uid-0 process with no privileges, which fails in ways that read as
+nonsense:
+
+  mysql    chown: changing ownership of '/data/mysql': Operation not permitted
+  ratings  (13)Permission denied: AH00072: could not bind to 0.0.0.0:80
+  payment  cannot setgid() as non-root user
+
+Every one of those is a dropped capability, not a uid problem - CHOWN,
+NET_BIND_SERVICE and SETGID respectively. And a fourth service, shipping, was
+not broken at all: it crash-looped because MySQL was down, which is what a
+cascading failure looks like when you read the symptom instead of the log.
+
+So capabilities are granted per service, minimally, each with the message that
+proved it necessary. Drop-everything-then-add-back is the correct shape for
+least privilege; a blanket `drop: [ALL]` that forces you to abandon the whole
+control on five services is not.
+*/}}
 {{- define "robotshop.containerSecurityContext" -}}
 allowPrivilegeEscalation: {{ .root.Values.global.securityContext.allowPrivilegeEscalation }}
 capabilities:
-  {{- toYaml .root.Values.global.securityContext.capabilities | nindent 2 }}
+  drop:
+    - ALL
+  {{- if .cfg.capabilities }}
+  add:
+    {{- range .cfg.capabilities }}
+    - {{ . }}
+    {{- end }}
+  {{- end }}
 readOnlyRootFilesystem: {{ .cfg.readOnlyRootFilesystem | default false }}
 {{- end -}}
 

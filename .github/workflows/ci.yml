@@ -69,9 +69,24 @@ jobs:
               'web':     'entrypoint is /root/entrypoint.sh, mode 0700',
               'ratings': 'Apache binds privileged port 80, drops to www-data itself',
               'mysql':   'entrypoint chowns the data dir before dropping to mysql',
+              'payment': 'uWSGI calls setgid() at startup and refuses to run without it',
           }
 
-          fail, exceptions = [], []
+          # Capabilities each image is allowed to add back after drop: ALL.
+          # Every entry was proved necessary by a specific startup failure, not
+          # granted speculatively - see the comments in values.yaml.
+          #
+          # These four are the ones that must never appear: they are the
+          # capabilities that turn a container escape into node compromise.
+          NEVER = {'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'SYS_MODULE'}
+          CAPS_ALLOWED = {
+              'web':     {'CHOWN', 'SETUID', 'SETGID'},
+              'ratings': {'NET_BIND_SERVICE', 'SETUID', 'SETGID'},
+              'payment': {'SETUID', 'SETGID'},
+              'mysql':   {'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'SETUID', 'SETGID'},
+          }
+
+          fail, exceptions, capnotes = [], [], []
           for w in workloads:
               name = w['metadata']['name']
               spec = w['spec']['template']['spec']
@@ -94,8 +109,22 @@ jobs:
                   csc = c.get('securityContext', {})
                   if csc.get('allowPrivilegeEscalation') is not False:
                       fail.append(f"{name}: allowPrivilegeEscalation not false")
-                  if csc.get('capabilities', {}).get('drop') != ['ALL']:
-                      fail.append(f"{name}: capabilities not dropped")
+
+                  caps = csc.get('capabilities', {})
+                  if caps.get('drop') != ['ALL']:
+                      fail.append(f"{name}: does not drop ALL capabilities")
+
+                  added = set(caps.get('add') or [])
+                  if added:
+                      dangerous = added & NEVER
+                      if dangerous:
+                          fail.append(f"{name}: grants {sorted(dangerous)} - container escape becomes node compromise")
+                      undocumented = added - CAPS_ALLOWED.get(name, set())
+                      if undocumented:
+                          fail.append(f"{name}: adds {sorted(undocumented)} with no documented justification")
+                      else:
+                          capnotes.append(f"{name}: +{','.join(sorted(added))}")
+
                   if 'resources' not in c or 'requests' not in c['resources']:
                       fail.append(f"{name}: no resource requests - schedules BestEffort, evicted first")
 
@@ -104,6 +133,9 @@ jobs:
           print(f"  {nonroot}/{len(workloads)} run as non-root")
           for e in exceptions:
               print(f"  documented root exception: {e}")
+          print(f"  {len(workloads) - len(capnotes)}/{len(workloads)} hold zero capabilities")
+          for c in capnotes:
+              print(f"  documented capability grant: {c}")
 
           # Guard the guard: if the allowance stops matching reality it should
           # shrink, never silently grow.

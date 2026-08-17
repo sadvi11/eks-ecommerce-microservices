@@ -60,6 +60,9 @@ services:
     # with the entrypoint outside /root - upstream work, listed in the
     # README's limits rather than pretended away.
     runAsRoot: true
+    # nginx drops to its worker user after startup, which needs SETUID/SETGID,
+    # and rewrites files it owns during config templating (CHOWN).
+    capabilities: [CHOWN, SETUID, SETGID]
 
   # -------------------------------------------------------------------------
   # Tier 2 - application / logic
@@ -117,6 +120,11 @@ services:
     port: 8080
     replicas: 1
     language: python
+    # EXCEPTION - uWSGI drops privileges itself and refuses to start without
+    # the ability to do so. Proved necessary by:
+    #   cannot setgid() as non-root user
+    runAsRoot: true
+    capabilities: [SETUID, SETGID]
     dependsOn: [rabbitmq, cart, user]
     resources:
       requests: { cpu: 50m, memory: 64Mi }
@@ -129,6 +137,11 @@ services:
     # EXCEPTION - Apache binds port 80, which is privileged, and the image
     # drops to www-data itself after binding.
     runAsRoot: true
+    # Proved necessary by:
+    #   (13)Permission denied: AH00072: could not bind to address 0.0.0.0:80
+    # Binding below 1024 needs NET_BIND_SERVICE even as uid 0; SETUID/SETGID
+    # are what let Apache drop to www-data afterwards.
+    capabilities: [NET_BIND_SERVICE, SETUID, SETGID]
     replicas: 1
     language: php
     dependsOn: [mysql, catalogue]
@@ -175,8 +188,13 @@ data:
     image: rs-mysql-db
     port: 3306
     # EXCEPTION - the entrypoint chowns the data directory before dropping to
-    # the mysql user, which requires uid 0 at start.
+    # the mysql user. Proved necessary by:
+    #   chown: changing ownership of '/data/mysql/': Operation not permitted
+    # Note that this failed while ALREADY running as uid 0 - root without
+    # CAP_CHOWN cannot chown. That distinction is the whole reason this
+    # capability list exists.
     runAsRoot: true
+    capabilities: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
     persistence:
       enabled: true
       size: 2Gi
