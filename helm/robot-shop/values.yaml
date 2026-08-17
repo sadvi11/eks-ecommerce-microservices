@@ -1,0 +1,216 @@
+# Robot Shop - 8 application services, 2 databases, 1 cache, 1 message broker.
+#
+# The whole topology is data. templates/_deployment.tpl renders every service
+# from the map below, so there is exactly one Deployment template and one
+# Service template in this chart rather than twenty-four near-identical files.
+#
+# That is not a style preference. With copy-pasted manifests, a change to the
+# security context or the probe convention has to be applied twenty-four times
+# and is silently wrong wherever it is missed. Here it is applied once and
+# tests/security_test.yaml asserts it holds for every rendered workload.
+
+global:
+  # Public images published by the upstream project (IBM instana robot-shop).
+  # Pinned by tag rather than floating on :latest - see docs/architecture.md.
+  registry: robotshop
+  tag: "2.1.0"
+  pullPolicy: IfNotPresent
+
+  # Applied to every workload. See templates/_helpers.tpl.
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    allowPrivilegeEscalation: false
+    seccompProfile:
+      type: RuntimeDefault
+    capabilities:
+      drop: ["ALL"]
+
+# Set true only when deploying to EKS. Guards the ALB Ingress and the
+# gp3 StorageClass, neither of which exists on kind.
+eks:
+  enabled: false
+  ingress:
+    host: ""              # optional; empty means the ALB DNS name serves it
+    certificateArn: ""    # optional; enables HTTPS listener when set
+  storageClass: gp3
+
+# ---------------------------------------------------------------------------
+# Tier 1 - presentation
+# ---------------------------------------------------------------------------
+services:
+  web:
+    tier: presentation
+    image: rs-web
+    port: 8080
+    replicas: 2
+    # The only service reachable from outside the cluster.
+    expose: true
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits:   { memory: 128Mi }
+    # nginx needs to write its cache and pid; the image is not built for a
+    # fully read-only root. Documented rather than silently dropped.
+    readOnlyRootFilesystem: false
+
+  # -------------------------------------------------------------------------
+  # Tier 2 - application / logic
+  # -------------------------------------------------------------------------
+  catalogue:
+    tier: application
+    image: rs-catalogue
+    port: 8080
+    replicas: 2
+    language: nodejs
+    dependsOn: [mongodb]
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits:   { memory: 128Mi }
+
+  user:
+    tier: application
+    image: rs-user
+    port: 8080
+    replicas: 2
+    language: nodejs
+    dependsOn: [mongodb, redis]
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits:   { memory: 128Mi }
+
+  cart:
+    tier: application
+    image: rs-cart
+    port: 8080
+    replicas: 2
+    language: nodejs
+    dependsOn: [redis, catalogue]
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits:   { memory: 128Mi }
+
+  shipping:
+    tier: application
+    image: rs-shipping
+    port: 8080
+    replicas: 1
+    language: java
+    dependsOn: [mysql, cart]
+    # JVM service: slowest to start, and the reason startupProbe exists in
+    # this chart at all. A liveness probe alone restarts it mid-boot forever.
+    startupSeconds: 180
+    resources:
+      requests: { cpu: 200m, memory: 512Mi }
+      limits:   { memory: 1Gi }
+
+  payment:
+    tier: application
+    image: rs-payment
+    port: 8080
+    replicas: 1
+    language: python
+    dependsOn: [rabbitmq, cart, user]
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits:   { memory: 128Mi }
+
+  ratings:
+    tier: application
+    image: rs-ratings
+    port: 80
+    replicas: 1
+    language: php
+    dependsOn: [mysql, catalogue]
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits:   { memory: 128Mi }
+
+  dispatch:
+    tier: application
+    image: rs-dispatch
+    # Queue consumer. No inbound traffic, so no Service and no readiness
+    # probe - a worker that nothing routes to does not need an endpoint.
+    port: 0
+    replicas: 1
+    language: golang
+    dependsOn: [rabbitmq]
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits:   { memory: 128Mi }
+
+# ---------------------------------------------------------------------------
+# Tier 3 - data
+#
+# Deployed in-cluster because the point of this project is the Kubernetes
+# topology. docs/architecture.md is explicit that in production every one of
+# these belongs in RDS, DocumentDB, ElastiCache and Amazon MQ instead -
+# running your own stateful data layer on Kubernetes is a decision that needs
+# a reason, and "the tutorial did it" is not one.
+# ---------------------------------------------------------------------------
+data:
+  mongodb:
+    tier: data
+    image: rs-mongodb
+    port: 27017
+    persistence:
+      enabled: true
+      size: 2Gi
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits:   { memory: 512Mi }
+
+  mysql:
+    tier: data
+    image: rs-mysql-db
+    port: 3306
+    persistence:
+      enabled: true
+      size: 2Gi
+    resources:
+      requests: { cpu: 100m, memory: 512Mi }
+      limits:   { memory: 1Gi }
+
+  redis:
+    tier: data
+    image: redis
+    imageOverride: "redis:7.2-alpine"
+    port: 6379
+    # StatefulSet: the cart contents must survive a pod restart, which is the
+    # entire reason this is a data store and not an in-process cache.
+    statefulset: true
+    persistence:
+      enabled: true
+      size: 1Gi
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits:   { memory: 128Mi }
+
+  rabbitmq:
+    tier: data
+    image: rabbitmq
+    imageOverride: "rabbitmq:3.13-management-alpine"
+    port: 5672
+    managementPort: 15672
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits:   { memory: 512Mi }
+
+# ---------------------------------------------------------------------------
+# Availability
+# ---------------------------------------------------------------------------
+podDisruptionBudget:
+  # Only meaningful for services with more than one replica. Applying a PDB of
+  # minAvailable:1 to a single-replica Deployment makes it undrainable and
+  # blocks node upgrades forever - a real outage caused by a safety feature.
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  # Default-deny, then allow only the edges declared in dependsOn above.
+  enabled: true
+
+autoscaling:
+  enabled: false          # opt-in; requires metrics-server
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70

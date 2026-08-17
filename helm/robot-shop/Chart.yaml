@@ -1,0 +1,13 @@
+apiVersion: v2
+name: robot-shop
+description: >-
+  Three-tier e-commerce microservices platform - 8 application services in 5
+  languages, 2 databases, a cache and a message broker - rendered from a single
+  templated topology rather than per-service manifests.
+type: application
+version: 1.0.0
+appVersion: "2.1.0"
+keywords: [kubernetes, eks, microservices, three-tier, helm]
+maintainers:
+  - name: Sadhvi Sharma
+    url: https://github.com/sadvi11

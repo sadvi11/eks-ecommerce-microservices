@@ -1,0 +1,26 @@
+{{/*
+PodDisruptionBudgets - only for services that actually have redundancy.
+
+A PDB of minAvailable:1 on a SINGLE-replica Deployment is worse than no PDB:
+the node can never be drained, because draining would take the only replica
+below the budget. Node upgrades then hang indefinitely. This is a real outage
+caused by a safety feature, and it is why the guard below is not cosmetic.
+*/}}
+{{- if .Values.podDisruptionBudget.enabled }}
+{{- range $name, $cfg := .Values.services }}
+{{- if gt (int ($cfg.replicas | default 1)) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 4 }}
+spec:
+  minAvailable: {{ $.Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "robotshop.selectorLabels" (dict "name" $name "root" $) | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}

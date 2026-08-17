@@ -1,0 +1,236 @@
+# Three-Tier E-Commerce Microservices on AWS EKS
+
+[![CI](https://github.com/sadvi11/eks-ecommerce-microservices/actions/workflows/ci.yml/badge.svg)](https://github.com/sadvi11/eks-ecommerce-microservices/actions/workflows/ci.yml)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-1.31-326CE5?logo=kubernetes&logoColor=white)
+![Terraform](https://img.shields.io/badge/Terraform-EKS%20from%20scratch-7B42BC?logo=terraform&logoColor=white)
+![Helm](https://img.shields.io/badge/Helm-one%20templated%20topology-0F1689?logo=helm&logoColor=white)
+![Auth](https://img.shields.io/badge/IAM-IRSA%20·%20no%20node--role%20creds-3ecca0)
+![Cost](https://img.shields.io/badge/teardown-verified%20clean-2ea44f)
+![License](https://img.shields.io/badge/License-MIT-green)
+
+**8 application services across 5 languages, 2 databases, a cache and a message
+broker** — deployed to Amazon EKS with Terraform and Helm, and re-verified end
+to end on every single commit without an AWS account.
+
+The application is [IBM's Stan's Robot Shop](https://github.com/instana/robot-shop),
+an e-commerce demo used to exercise APM tooling. The application code is theirs.
+**The infrastructure, the chart, the verification and the cost controls are the
+work here.**
+
+---
+
+## What is actually proven, and by what
+
+This is the part worth reading, because "I deployed it" is a claim and a
+screenshot is not evidence.
+
+| Claim | How it is proven | Where |
+|---|---|---|
+| All 13 workloads start and reach Ready | kind cluster in CI, `rollout status` on every one | [`ci.yml`](.github/workflows/ci.yml) |
+| The tiers can actually talk to each other | Cross-tier smoke tests — presentation→application→data | same |
+| **The cart survives a pod restart** | CI writes a key, **deletes the Redis pod**, asserts the key came back | same |
+| Every workload is non-root, no privilege escalation, caps dropped | Rendered manifests parsed and asserted, all 13 | same |
+| No PDB can permanently block a node drain | Asserted: every PDB covers a workload with ≥2 replicas | same |
+| The ALB cannot be orphaned | Asserted: deletion protection is off | same |
+| Terraform is valid and not misconfigured | `validate` + Checkov, failing build on findings | same |
+
+**None of this needs an AWS account.** It runs on free GitHub runners against a
+throwaway kind cluster, on every push. That matters: the usual version of this
+project is verified once, screenshotted, and the cluster is deleted the same
+day — after which nothing re-checks that it still works.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    User([User]) --> ALB[AWS ALB<br/>Ingress Controller]
+
+    subgraph EKS["Amazon EKS — private node group, 2 AZs"]
+        ALB --> WEB["<b>web</b> · nginx<br/>presentation tier"]
+
+        subgraph APP["Application tier — 7 services, 5 languages"]
+            CAT["catalogue<br/>Node.js"]
+            USR["user<br/>Node.js"]
+            CRT["cart<br/>Node.js"]
+            SHP["shipping<br/>Java"]
+            PAY["payment<br/>Python"]
+            RAT["ratings<br/>PHP"]
+            DSP["dispatch<br/>Go · queue consumer"]
+        end
+
+        subgraph DATA["Data tier"]
+            MDB[("MongoDB<br/>catalogue, users")]
+            SQL[("MySQL<br/>ratings, shipping")]
+            RDS[("Redis · StatefulSet<br/>cart state")]
+            MQ{{"RabbitMQ<br/>order queue"}}
+        end
+
+        WEB --> CAT & USR & CRT & SHP & PAY & RAT
+        CAT --> MDB
+        USR --> MDB & RDS
+        CRT --> RDS & CAT
+        SHP --> SQL & CRT
+        RAT --> SQL & CAT
+        PAY --> MQ & CRT & USR
+        MQ --> DSP
+    end
+
+    style WEB fill:#4A90D9,color:#fff
+    style ALB fill:#FF9900,color:#fff
+    style MDB fill:#13AA52,color:#fff
+    style SQL fill:#00758F,color:#fff
+    style RDS fill:#DC382D,color:#fff
+    style MQ fill:#FF6600,color:#fff
+```
+
+**Presentation** takes user traffic and proxies inward. **Application** holds
+the logic, one service per business capability, each independently deployable.
+**Data** persists state. A change to `ratings` cannot break `payment`, which is
+the entire argument for microservices over a monolith.
+
+---
+
+## Six decisions that differ from the usual version of this project
+
+Each of these is a place where the obvious approach is wrong, or wrong for a
+reason that only shows up later.
+
+### 1. One templated topology, not 24 copy-pasted manifests
+
+The whole service graph is data in [`values.yaml`](helm/robot-shop/values.yaml).
+`templates/deployments.yaml` renders every workload from it.
+
+With a file per service, the probe convention and security context are
+duplicated 24 times and drift the moment one is edited — and nothing tells you.
+Here it is defined once, and **CI asserts it holds for all 13 rendered
+workloads**. The network policies are generated from the same `dependsOn` map
+that wires the environment variables, so the network path and the application
+config cannot disagree.
+
+### 2. `startupProbe` — without it the Java service never starts
+
+`shipping` is a JVM app that takes up to three minutes to boot. A liveness
+probe alone kills it mid-startup, forever, and the symptom is a
+`CrashLoopBackOff` caused entirely by health checking.
+
+Liveness deliberately does **not** check downstream dependencies. A liveness
+probe that fails when the database is slow restarts every replica — turning a
+database blip into a self-inflicted outage.
+
+### 3. PodDisruptionBudgets only where there is real redundancy
+
+A PDB of `minAvailable: 1` on a **single-replica** Deployment makes the node
+permanently undrainable — eviction would breach the budget, so `kubectl drain`
+hangs and node upgrades stall indefinitely. An outage caused by a safety
+feature. [CI asserts this cannot happen.](.github/workflows/ci.yml)
+
+### 4. IRSA, not permissions on the node role
+
+The EBS CSI driver and the ALB controller each assume a role scoped to one
+ServiceAccount. Attaching those permissions to the node role instead — the
+common shortcut — grants them to *every pod on that node*, so a compromised
+frontend container inherits the storage driver's rights.
+
+Same OIDC federation idea as the rest of [my portfolio](https://github.com/sadvi11),
+applied inside the cluster.
+
+### 5. `Recreate`, not `RollingUpdate`, for the databases
+
+A ReadWriteOnce EBS volume attaches to one node. A rolling update deadlocks:
+the new pod cannot start until the old one releases the volume, and the old one
+is not terminated until the new one is Ready.
+
+### 6. Teardown that verifies, because `terraform destroy` is not enough
+
+The ALB is created by the in-cluster controller — **Terraform does not know it
+exists**. Destroy the cluster first and the load balancer and its security group
+are stranded: nothing references them, nothing deletes them, and they bill
+~$18/month until somebody notices.
+
+[`scripts/teardown.sh`](scripts/teardown.sh) deletes the Ingress first, waits
+for the ALB to actually disappear, removes the PVCs (which `helm uninstall`
+leaves behind as live EBS volumes), then destroys — **and then checks** for
+surviving clusters, load balancers, NAT gateways, unattached volumes and idle
+elastic IPs. It exits non-zero if anything is still billing.
+
+---
+
+## Cost — read this before running anything
+
+```
+EKS control plane   $73/mo   fixed, charged even with zero nodes
+2x t3.large SPOT   ~$36/mo   (~$120 on-demand)
+NAT gateway        ~$32/mo   + data processing
+ALB                ~$18/mo
+EBS (4x gp3)        ~$3/mo
+                   -------
+                   ~$162/mo left running  ·  ~$0.22/hour
+```
+
+**Build it, demo it, tear it down the same day: about $2.**
+
+`make cost` prints this. `make up` refuses to run until you type `yes`. Nodes
+default to **SPOT** — every workload here is stateless or backed by a volume
+that survives the node. Full breakdown and the levers in [docs/cost.md](docs/cost.md).
+
+---
+
+## Run it
+
+**Free — the whole stack on your laptop:**
+```bash
+make check      # helm lint, terraform validate — no AWS account
+make kind-up    # 13 workloads on a local kind cluster
+kubectl port-forward -n robot-shop svc/web 8080:8080
+make kind-down
+```
+
+**On EKS — costs money:**
+```bash
+make cost       # know the number first
+make up         # terraform apply + ALB controller  (~15 min)
+make deploy     # helm install                      (~5 min)
+kubectl get ingress -n robot-shop -w
+make down       # destroy AND verify nothing survives
+```
+
+Prerequisites: `terraform` ≥1.9, `kubectl`, `helm` ≥3.16, `aws` CLI, and for the
+free path, `kind`.
+
+---
+
+## Honest limits
+
+Stated because a portfolio project that claims production-readiness and isn't
+falls apart under the first real question.
+
+- **The databases belong in RDS, DocumentDB, ElastiCache and Amazon MQ.**
+  They run in-cluster here because the Kubernetes topology is the point of the
+  exercise. Running your own stateful data layer on Kubernetes needs a reason,
+  and "the tutorial did it" is not one. Backups, failover and version upgrades
+  are all things a managed service does and this does not.
+- **Single-replica databases.** No HA. A real topology is an operator or a
+  managed service, not a higher replica count.
+- **NetworkPolicies are rendered and schema-validated but not enforced in CI** —
+  kind's default CNI ignores them. They are real on EKS, where the VPC CNI
+  enforces them.
+- **No CI/CD per service.** Twelve components properly done means twelve
+  pipelines; this repo deploys the chart. That is a deliberate scope line.
+- **No service mesh, no distributed tracing.** Both are the obvious next step
+  and neither is here.
+
+---
+
+## Why I built it
+
+I operated a cloud-native 5G core at Nokia — containerised network functions on
+Kubernetes and OpenStack, in carrier production against a 99.9% SLA, on-call.
+The discipline that mattered there was never the deployment; it was validation
+gates before every cutover and a rollback path that had actually been tested.
+
+That is the discipline in this repo. The chart is straightforward. What took the
+work was making the pipeline **prove** the stack comes up, prove the cart
+survives a restart, prove no safety feature blocks a node drain, and prove the
+teardown leaves nothing behind that bills.

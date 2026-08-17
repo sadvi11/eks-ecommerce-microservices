@@ -1,0 +1,89 @@
+{{/*
+Every stateless workload, rendered from .Values.services.
+
+One template, thirteen workloads. The alternative - a file per service - is
+what the common version of this project does, and it means the probe
+convention, the security context and the resource shape are copy-pasted
+twenty-four times and drift the moment one of them is edited.
+*/}}
+{{- range $name, $cfg := .Values.services }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 4 }}
+spec:
+  replicas: {{ $cfg.replicas | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "robotshop.selectorLabels" (dict "name" $name "root" $) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 8 }}
+    spec:
+      securityContext:
+        {{- include "robotshop.podSecurityContext" $ | nindent 8 }}
+      {{- if gt (int ($cfg.replicas | default 1)) 1 }}
+      # Spread replicas across nodes. Without this the scheduler may place
+      # both replicas of a two-replica service on one node, and the redundancy
+      # is imaginary - one node failure takes the whole service.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "robotshop.selectorLabels" (dict "name" $name "root" $) | nindent 14 }}
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "robotshop.image" (dict "cfg" $cfg "root" $) }}
+          imagePullPolicy: {{ $.Values.global.pullPolicy }}
+          securityContext:
+            {{- include "robotshop.containerSecurityContext" (dict "cfg" $cfg "root" $) | nindent 12 }}
+          {{- if gt (int $cfg.port) 0 }}
+          ports:
+            - containerPort: {{ $cfg.port }}
+              name: http
+          {{- end }}
+          {{- if $cfg.dependsOn }}
+          env:
+            {{- include "robotshop.env" (dict "cfg" $cfg) | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml $cfg.resources | nindent 12 }}
+          {{- if gt (int $cfg.port) 0 }}
+
+          # startupProbe gates the other two. Java here takes up to three
+          # minutes to boot; without this gate the liveness probe fails during
+          # startup and the kubelet restarts the container forever - a
+          # CrashLoopBackOff caused entirely by health checking.
+          startupProbe:
+            tcpSocket:
+              port: {{ $cfg.port }}
+            periodSeconds: 5
+            failureThreshold: {{ div ($cfg.startupSeconds | default 60) 5 }}
+
+          # Readiness controls Service endpoints. This is what makes a rolling
+          # update zero-downtime: a pod that is up but not yet connected to its
+          # database is removed from load balancing rather than served traffic.
+          readinessProbe:
+            tcpSocket:
+              port: {{ $cfg.port }}
+            periodSeconds: 10
+            failureThreshold: 3
+
+          # Liveness asks only "is this process wedged". It deliberately does
+          # NOT check downstream dependencies: a probe that fails because the
+          # database is slow would restart every replica and turn a database
+          # blip into a self-inflicted application outage.
+          livenessProbe:
+            tcpSocket:
+              port: {{ $cfg.port }}
+            periodSeconds: 20
+            failureThreshold: 3
+          {{- end }}
+{{- end }}

@@ -1,0 +1,70 @@
+{{/*
+Default-deny, then allow only the edges declared in values.yaml.
+
+Kubernetes networking is wide open by default: every pod can reach every other
+pod, so one compromised container has the entire cluster to move through.
+These policies are generated from the same dependsOn map that wires the
+environment variables, so the network path and the application config cannot
+drift apart - if a service does not declare a dependency, it cannot reach it.
+*/}}
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+{{/* The edge: web is the only workload reachable from outside. */}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web-ingress
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robotshop.selectorLabels" (dict "name" "web" "root" $) | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: {{ .Values.services.web.port }}
+{{- range $name, $cfg := .Values.services }}
+{{- range $dep := $cfg.dependsOn }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-{{ $name }}-to-{{ $dep }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robotshop.selectorLabels" (dict "name" $dep "root" $) | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "robotshop.selectorLabels" (dict "name" $name "root" $) | nindent 14 }}
+{{- end }}
+{{- end }}
+{{/* web fronts the application services it proxies to. */}}
+{{- range $svc := list "catalogue" "user" "cart" "shipping" "payment" "ratings" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web-to-{{ $svc }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robotshop.selectorLabels" (dict "name" $svc "root" $) | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "robotshop.selectorLabels" (dict "name" "web" "root" $) | nindent 14 }}
+{{- end }}
+{{- end }}

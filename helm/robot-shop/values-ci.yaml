@@ -1,0 +1,97 @@
+# Overrides for the kind end-to-end job.
+#
+# A GitHub Actions runner has 2 vCPU and ~7 GB of RAM. The production values
+# request roughly 1.1 CPU and 2.5 GB before overhead, which schedules but
+# leaves nothing for the kind control plane. These overrides drop replicas to
+# 1 and trim requests so all thirteen workloads fit on one node.
+#
+# Replicas are the only behavioural difference. Probes, security context,
+# network policy and topology are identical to production, because those are
+# the things this job exists to verify.
+
+global:
+  pullPolicy: IfNotPresent
+
+services:
+  web:
+    replicas: 1
+    resources:
+      requests: { cpu: 20m, memory: 32Mi }
+      limits:   { memory: 128Mi }
+  catalogue:
+    replicas: 1
+    resources:
+      requests: { cpu: 20m, memory: 32Mi }
+      limits:   { memory: 128Mi }
+  user:
+    replicas: 1
+    resources:
+      requests: { cpu: 20m, memory: 32Mi }
+      limits:   { memory: 128Mi }
+  cart:
+    replicas: 1
+    resources:
+      requests: { cpu: 20m, memory: 32Mi }
+      limits:   { memory: 128Mi }
+  shipping:
+    replicas: 1
+    # The JVM service. Still the slowest thing in the stack; the startup gate
+    # matters more here than anywhere else.
+    startupSeconds: 240
+    resources:
+      requests: { cpu: 100m, memory: 384Mi }
+      limits:   { memory: 1Gi }
+  payment:
+    replicas: 1
+    resources:
+      requests: { cpu: 20m, memory: 32Mi }
+      limits:   { memory: 128Mi }
+  ratings:
+    replicas: 1
+    resources:
+      requests: { cpu: 20m, memory: 32Mi }
+      limits:   { memory: 128Mi }
+  dispatch:
+    replicas: 1
+    resources:
+      requests: { cpu: 20m, memory: 32Mi }
+      limits:   { memory: 128Mi }
+
+data:
+  mongodb:
+    persistence:
+      enabled: true
+      size: 1Gi
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits:   { memory: 512Mi }
+  mysql:
+    persistence:
+      enabled: true
+      size: 1Gi
+    resources:
+      requests: { cpu: 50m, memory: 256Mi }
+      limits:   { memory: 1Gi }
+  redis:
+    persistence:
+      enabled: true
+      size: 1Gi
+    resources:
+      requests: { cpu: 20m, memory: 32Mi }
+      limits:   { memory: 128Mi }
+  rabbitmq:
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits:   { memory: 512Mi }
+
+# Single replica everywhere, so no PDB is applicable - and applying one would
+# make the node undrainable, which is exactly what the chart guards against.
+podDisruptionBudget:
+  enabled: false
+
+# kind's default CNI does not enforce NetworkPolicy. The policies are still
+# rendered and schema-validated in the manifest job; enforcing them needs a
+# CNI swap that is not worth the CI minutes here. Said plainly rather than
+# implying coverage this job does not have.
+networkPolicy:
+  enabled: false

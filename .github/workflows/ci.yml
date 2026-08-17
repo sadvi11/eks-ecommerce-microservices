@@ -1,0 +1,264 @@
+name: CI
+
+# Everything here runs on free GitHub-hosted runners against a throwaway kind
+# cluster. No AWS account, no credentials, no cost - which is the point: the
+# claim "this stack works" is re-proved on every commit rather than resting on
+# a screenshot taken once and a cluster that was deleted the same day.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # -------------------------------------------------------------------------
+  manifests:
+    name: Render and validate manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.2
+
+      - name: helm lint
+        run: helm lint helm/robot-shop
+
+      - name: Render both value sets
+        run: |
+          mkdir -p /tmp/rendered
+          helm template rs helm/robot-shop \
+            > /tmp/rendered/default.yaml
+          helm template rs helm/robot-shop \
+            --set eks.enabled=true \
+            > /tmp/rendered/eks.yaml
+          echo "default: $(grep -c '^kind:' /tmp/rendered/default.yaml) resources"
+          echo "eks:     $(grep -c '^kind:' /tmp/rendered/eks.yaml) resources"
+
+      - name: Validate against Kubernetes schemas
+        run: |
+          curl -sSL -o /tmp/kubeconform.tar.gz \
+            https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          tar -xzf /tmp/kubeconform.tar.gz -C /tmp
+          /tmp/kubeconform -strict -summary \
+            -kubernetes-version 1.31.0 \
+            /tmp/rendered/default.yaml /tmp/rendered/eks.yaml
+
+      # Asserting the invariants the chart exists to guarantee. Rendering
+      # without error only proves the YAML is well-formed, not that the
+      # security posture or the availability rules actually hold.
+      - name: Assert security invariants hold for every workload
+        run: |
+          python3 - <<'PY'
+          import sys, yaml
+          docs = [d for d in yaml.safe_load_all(open('/tmp/rendered/eks.yaml')) if d]
+          workloads = [d for d in docs if d['kind'] in ('Deployment','StatefulSet')]
+          assert workloads, "no workloads rendered"
+          fail = []
+          for w in workloads:
+              name = w['metadata']['name']
+              spec = w['spec']['template']['spec']
+              psc  = spec.get('securityContext', {})
+              if not psc.get('runAsNonRoot'):
+                  fail.append(f"{name}: runAsNonRoot not set")
+              if psc.get('seccompProfile', {}).get('type') != 'RuntimeDefault':
+                  fail.append(f"{name}: seccompProfile not RuntimeDefault")
+              for c in spec['containers']:
+                  csc = c.get('securityContext', {})
+                  if csc.get('allowPrivilegeEscalation') is not False:
+                      fail.append(f"{name}: allowPrivilegeEscalation not false")
+                  if csc.get('capabilities', {}).get('drop') != ['ALL']:
+                      fail.append(f"{name}: capabilities not dropped")
+                  if 'resources' not in c or 'requests' not in c['resources']:
+                      fail.append(f"{name}: no resource requests - schedules as BestEffort, evicted first")
+          print(f"checked {len(workloads)} workloads")
+          if fail:
+              print("::error::security invariants violated")
+              for f in fail: print("  -", f)
+              sys.exit(1)
+          print("all workloads: non-root, no privilege escalation, caps dropped, requests set")
+          PY
+
+      - name: Assert no PodDisruptionBudget can block a node drain
+        run: |
+          python3 - <<'PY'
+          import sys, yaml
+          docs = [d for d in yaml.safe_load_all(open('/tmp/rendered/eks.yaml')) if d]
+          replicas = {d['metadata']['name']: d['spec'].get('replicas', 1)
+                      for d in docs if d['kind'] == 'Deployment'}
+          pdbs = [d['metadata']['name'] for d in docs if d['kind'] == 'PodDisruptionBudget']
+          # A PDB of minAvailable:1 over a single-replica Deployment makes the
+          # node permanently undrainable: eviction would breach the budget, so
+          # kubectl drain hangs forever and node upgrades stall.
+          bad = [n for n in pdbs if replicas.get(n, 1) < 2]
+          print(f"{len(pdbs)} PDBs over {len(replicas)} deployments")
+          if bad:
+              print("::error::PDB on single-replica workload blocks drains forever:", bad)
+              sys.exit(1)
+          print("every PDB covers a workload with real redundancy")
+          PY
+
+      - name: Assert the ALB is not left undeletable
+        run: |
+          # An orphaned ALB bills ~$18/month indefinitely. Deletion protection
+          # on the Ingress-managed load balancer is what causes that orphan.
+          if grep -q "deletion_protection.enabled=true" /tmp/rendered/eks.yaml; then
+            echo "::error::ALB deletion protection is on - teardown will leave a billing resource behind"
+            exit 1
+          fi
+          echo "ALB is deletable by teardown"
+
+  # -------------------------------------------------------------------------
+  terraform:
+    name: Terraform validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+
+      - name: Format check
+        run: terraform -chdir=terraform fmt -check -recursive
+
+      - name: Validate
+        # No backend and no credentials: validate checks configuration
+        # correctness, which is all that can honestly be checked without an
+        # AWS account. It does not prove the cluster builds.
+        run: |
+          terraform -chdir=terraform init -backend=false
+          terraform -chdir=terraform validate
+
+      - name: Scan IaC for misconfiguration
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: terraform
+          framework: terraform
+          quiet: true
+          soft_fail: false
+
+  # -------------------------------------------------------------------------
+  e2e:
+    name: Deploy the full stack on kind
+    runs-on: ubuntu-latest
+    needs: [manifests]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.2
+
+      - name: Create cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: robot-shop
+          node_image: kindest/node:v1.31.0
+
+      - name: Install the chart
+        run: |
+          kubectl create namespace robot-shop
+          helm install rs helm/robot-shop \
+            -n robot-shop \
+            -f helm/robot-shop/values-ci.yaml \
+            --wait --timeout 20m
+
+      - name: Every workload must reach Ready
+        run: |
+          set -e
+          for d in $(kubectl get deploy -n robot-shop -o name); do
+            echo "waiting: $d"
+            kubectl rollout status "$d" -n robot-shop --timeout=8m
+          done
+          for s in $(kubectl get statefulset -n robot-shop -o name); do
+            echo "waiting: $s"
+            kubectl rollout status "$s" -n robot-shop --timeout=8m
+          done
+          kubectl get pods -n robot-shop
+
+      # The point of the whole job. A pod being Ready proves a TCP port is
+      # open; it does not prove the tiers can talk to each other. These checks
+      # cross tier boundaries - presentation to application, application to
+      # data - because that is where a three-tier deployment actually breaks.
+      - name: Smoke test across the tier boundaries
+        run: |
+          set -e
+          kubectl run smoke -n robot-shop --rm -i --restart=Never \
+            --image=curlimages/curl:8.10.1 --command -- sh -c '
+              set -e
+              fail=0
+              check() {
+                printf "  %-38s" "$1"
+                if curl -sf -m 10 -o /dev/null "$2"; then echo "ok"; else echo "FAIL"; fail=1; fi
+              }
+              echo "presentation tier:"
+              check "web serves the storefront"        http://web:8080/
+              echo "application tier:"
+              check "catalogue lists products"         http://catalogue:8080/products
+              check "catalogue reaches mongodb"        http://catalogue:8080/health
+              check "user service up"                  http://user:8080/health
+              check "cart service up"                  http://cart:8080/health
+              check "shipping reaches mysql"           http://shipping:8080/health
+              echo "presentation -> application via web proxy:"
+              check "web proxies to catalogue"         http://web:8080/api/catalogue/products
+              exit $fail
+            '
+
+      - name: Prove the cart persists across a pod restart
+        run: |
+          set -e
+          # This is the reason redis is a StatefulSet with a volume rather than
+          # an in-process cache. If the claim is "cart contents survive a
+          # restart", the test has to actually restart it.
+          kubectl exec -n robot-shop redis-0 -- \
+            redis-cli SET smoke:cart "2-robots" > /dev/null
+          echo "wrote cart key, deleting the pod"
+          kubectl delete pod redis-0 -n robot-shop --wait=true
+          kubectl wait --for=condition=ready pod/redis-0 -n robot-shop --timeout=5m
+          value=$(kubectl exec -n robot-shop redis-0 -- redis-cli GET smoke:cart | tr -d '\r')
+          echo "after restart, cart key = '$value'"
+          if [ "$value" != "2-robots" ]; then
+            echo "::error::cart did not survive a pod restart - the volume is not doing its job"
+            exit 1
+          fi
+          echo "PERSISTENCE CONFIRMED: cart survived pod deletion"
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          echo "=== pods ==="
+          kubectl get pods -n robot-shop -o wide || true
+          echo "=== not-ready pods ==="
+          kubectl get pods -n robot-shop \
+            --field-selector=status.phase!=Running -o wide || true
+          echo "=== recent events ==="
+          kubectl get events -n robot-shop \
+            --sort-by=.lastTimestamp | tail -40 || true
+          echo "=== logs from every non-ready pod ==="
+          for p in $(kubectl get pods -n robot-shop \
+                     -o jsonpath='{range .items[?(@.status.phase!="Running")]}{.metadata.name}{"\n"}{end}'); do
+            echo "--- $p ---"
+            kubectl logs "$p" -n robot-shop --tail=50 --all-containers || true
+            kubectl describe pod "$p" -n robot-shop | tail -25 || true
+          done
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Stack verified on kind"
+            echo ""
+            echo "| Check | Result |"
+            echo "|---|---|"
+            echo "| 13 workloads reach Ready | ${{ job.status == 'success' && 'pass' || 'see log' }} |"
+            echo "| Cross-tier smoke tests | ${{ job.status == 'success' && 'pass' || 'see log' }} |"
+            echo "| Cart survives pod restart | ${{ job.status == 'success' && 'pass' || 'see log' }} |"
+            echo ""
+            echo "Runs on every commit. No AWS account, no cost."
+          } >> "$GITHUB_STEP_SUMMARY"

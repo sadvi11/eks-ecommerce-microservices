@@ -1,0 +1,59 @@
+{{/*
+Services for every workload that receives traffic.
+
+dispatch is deliberately absent: it is a RabbitMQ consumer with port 0, so
+nothing routes to it. Creating a Service with no ports for a worker is a
+common copy-paste artefact and it produces an endpoint that can never resolve.
+*/}}
+{{- range $name, $cfg := .Values.services }}
+{{- if gt (int $cfg.port) 0 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ $cfg.port }}
+      targetPort: {{ $cfg.port }}
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "robotshop.selectorLabels" (dict "name" $name "root" $) | nindent 4 }}
+{{- end }}
+{{- end }}
+
+{{/* Data tier services. */}}
+{{- range $name, $cfg := .Values.data }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 4 }}
+spec:
+  {{- if $cfg.statefulset }}
+  # Headless: a StatefulSet needs stable per-pod DNS, which a ClusterIP does
+  # not provide.
+  clusterIP: None
+  {{- else }}
+  type: ClusterIP
+  {{- end }}
+  ports:
+    - port: {{ $cfg.port }}
+      targetPort: {{ $cfg.port }}
+      protocol: TCP
+      name: {{ $name }}
+    {{- if $cfg.managementPort }}
+    - port: {{ $cfg.managementPort }}
+      targetPort: {{ $cfg.managementPort }}
+      protocol: TCP
+      name: management
+    {{- end }}
+  selector:
+    {{- include "robotshop.selectorLabels" (dict "name" $name "root" $) | nindent 4 }}
+{{- end }}

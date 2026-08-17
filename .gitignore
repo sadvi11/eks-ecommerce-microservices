@@ -1,0 +1,25 @@
+# Terraform
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+!example.tfvars
+crash.log
+tfplan
+*.tfplan
+
+# Anything credential-shaped - blanket deny
+*.pem
+*.key
+*.p12
+.env*
+credentials*
+kubeconfig*
+*secret*
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+*.swp

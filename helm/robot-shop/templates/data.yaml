@@ -1,0 +1,154 @@
+{{/*
+The data tier.
+
+Redis is a StatefulSet with a volumeClaimTemplate because cart contents must
+survive a pod restart - that is the whole reason it is a data store rather
+than an in-process cache. MongoDB and MySQL use Deployments with a PVC here
+because each is a single instance; a real HA topology for either is an
+operator or a managed service, not a replica count. See docs/architecture.md.
+*/}}
+{{- range $name, $cfg := .Values.data }}
+---
+{{- if $cfg.statefulset }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "robotshop.selectorLabels" (dict "name" $name "root" $) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 8 }}
+    spec:
+      securityContext:
+        {{- include "robotshop.podSecurityContext" $ | nindent 8 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "robotshop.image" (dict "cfg" $cfg "root" $) }}
+          imagePullPolicy: {{ $.Values.global.pullPolicy }}
+          securityContext:
+            {{- include "robotshop.containerSecurityContext" (dict "cfg" $cfg "root" $) | nindent 12 }}
+          ports:
+            - containerPort: {{ $cfg.port }}
+              name: {{ $name }}
+          resources:
+            {{- toYaml $cfg.resources | nindent 12 }}
+          readinessProbe:
+            tcpSocket:
+              port: {{ $cfg.port }}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: {{ $cfg.port }}
+            periodSeconds: 20
+          {{- if $cfg.persistence.enabled }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          {{- end }}
+  {{- if $cfg.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if $.Values.eks.enabled }}
+        # gp3 rather than the gp2 default: same durability, lower cost, and
+        # baseline throughput that does not scale with volume size.
+        storageClassName: {{ $.Values.eks.storageClass }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $cfg.persistence.size }}
+  {{- end }}
+{{- else }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    # Recreate, not RollingUpdate. A ReadWriteOnce volume can only attach to
+    # one node, so a rolling update deadlocks: the new pod cannot start until
+    # the old one releases the volume, and the old one is not terminated until
+    # the new one is ready.
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "robotshop.selectorLabels" (dict "name" $name "root" $) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 8 }}
+    spec:
+      securityContext:
+        {{- include "robotshop.podSecurityContext" $ | nindent 8 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "robotshop.image" (dict "cfg" $cfg "root" $) }}
+          imagePullPolicy: {{ $.Values.global.pullPolicy }}
+          securityContext:
+            {{- include "robotshop.containerSecurityContext" (dict "cfg" $cfg "root" $) | nindent 12 }}
+          ports:
+            - containerPort: {{ $cfg.port }}
+              name: {{ $name }}
+            {{- if $cfg.managementPort }}
+            - containerPort: {{ $cfg.managementPort }}
+              name: management
+            {{- end }}
+          resources:
+            {{- toYaml $cfg.resources | nindent 12 }}
+          startupProbe:
+            tcpSocket:
+              port: {{ $cfg.port }}
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            tcpSocket:
+              port: {{ $cfg.port }}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: {{ $cfg.port }}
+            periodSeconds: 20
+          {{- if and $cfg.persistence $cfg.persistence.enabled }}
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+          {{- end }}
+      {{- if and $cfg.persistence $cfg.persistence.enabled }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}-data
+      {{- end }}
+{{- end }}
+
+{{- if and (not $cfg.statefulset) $cfg.persistence $cfg.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-data
+  labels:
+    {{- include "robotshop.labels" (dict "name" $name "cfg" $cfg "root" $) | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if $.Values.eks.enabled }}
+  storageClassName: {{ $.Values.eks.storageClass }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $cfg.persistence.size }}
+{{- end }}
+{{- end }}
