@@ -167,11 +167,14 @@ jobs:
           terraform -chdir=terraform init -backend=false
           terraform -chdir=terraform validate
 
+      # soft_fail is off: any finding not justified in .checkov.yaml fails
+      # the build. A scanner whose findings can be ignored is a scanner nobody
+      # reads - the same reason continue-on-error over a test suite is worse
+      # than having no test suite.
       - name: Scan IaC for misconfiguration
         uses: bridgecrewio/checkov-action@v12
         with:
-          directory: terraform
-          framework: terraform
+          config_file: .checkov.yaml
           quiet: true
           soft_fail: false
 

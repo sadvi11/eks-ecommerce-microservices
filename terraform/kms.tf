@@ -7,6 +7,31 @@ resource "aws_kms_key" "eks" {
   description             = "EKS secret envelope encryption for ${var.cluster_name}"
   enable_key_rotation     = true
   deletion_window_in_days = 7
+  # An explicit policy. Without one the key falls back to a default that grants
+  # the whole account access via IAM - which is broader than "the EKS service
+  # and the account root", and broader than anything needs.
+  policy = data.aws_iam_policy_document.eks_kms.json
+}
+
+data "aws_iam_policy_document" "eks_kms" {
+  statement {
+    sid       = "EnableRootAccountManagement"
+    actions   = ["kms:*"]
+    resources = ["*"] # in a key policy, "*" means this key and only this key
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"]
+    }
+  }
+  statement {
+    sid       = "AllowEKSEnvelopeEncryption"
+    actions   = ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey", "kms:CreateGrant"]
+    resources = ["*"]
+    principals {
+      type        = "Service"
+      identifiers = ["eks.amazonaws.com"]
+    }
+  }
 }
 
 resource "aws_kms_alias" "eks" {

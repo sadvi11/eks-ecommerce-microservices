@@ -32,9 +32,11 @@ resource "aws_eks_cluster" "main" {
   role_arn = aws_iam_role.cluster.arn
   version  = var.cluster_version
 
-  # Control plane audit logging. "audit" is the one that answers "who did
-  # this"; without it an incident review has nothing to read.
-  enabled_cluster_log_types = ["api", "audit", "authenticator"]
+  # All five control-plane log types. "audit" answers "who did this";
+  # scheduler and controllerManager answer "why did the cluster do that",
+  # which is what you want when pods are not being placed and nothing in the
+  # application logs explains it.
+  enabled_cluster_log_types = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
 
   vpc_config {
     subnet_ids = concat(aws_subnet.private[*].id, aws_subnet.public[*].id)
@@ -108,10 +110,15 @@ resource "aws_launch_template" "node" {
   metadata_options {
     http_endpoint = "enabled"
     # IMDSv2 required. IMDSv1 lets any SSRF in any pod read the node's
-    # credentials with a plain GET - it is one of the most reliably exploited
+    # credentials with a plain GET - one of the most reliably exploited
     # misconfigurations in Kubernetes on AWS.
-    http_tokens                 = "required"
-    http_put_response_hop_limit = 2
+    http_tokens = "required"
+    # Hop limit 1 means a POD cannot reach IMDS at all: the extra network hop
+    # from the pod network namespace to the node exceeds the limit. That is
+    # the point - it removes the node role as an escalation path entirely.
+    # It is only safe because every workload that needs AWS permissions here
+    # uses IRSA instead, which is why these two decisions belong together.
+    http_put_response_hop_limit = 1
     instance_metadata_tags      = "enabled"
   }
 

@@ -38,11 +38,15 @@ resource "aws_internet_gateway" "main" {
 }
 
 resource "aws_subnet" "public" {
-  count                   = length(local.azs)
-  vpc_id                  = aws_vpc.main.id
-  cidr_block              = cidrsubnet(var.vpc_cidr, 8, count.index)
-  availability_zone       = local.azs[count.index]
-  map_public_ip_on_launch = true
+  count             = length(local.azs)
+  vpc_id            = aws_vpc.main.id
+  cidr_block        = cidrsubnet(var.vpc_cidr, 8, count.index)
+  availability_zone = local.azs[count.index]
+  # No auto-assigned public IPs. The only thing in these subnets is the ALB,
+  # which gets its addresses from the load balancer service, not from the
+  # subnet default. Anything launched here later has to ask for a public IP
+  # explicitly rather than receiving one by accident.
+  map_public_ip_on_launch = false
 
   tags = {
     Name = "${var.cluster_name}-public-${local.azs[count.index]}"
@@ -110,4 +114,14 @@ resource "aws_route_table_association" "private" {
   count          = length(aws_subnet.private)
   subnet_id      = aws_subnet.private[count.index].id
   route_table_id = aws_route_table.private.id
+}
+
+# The default security group of every VPC allows all traffic between anything
+# attached to it. Nothing here uses it, but an unrestricted default is a
+# resource waiting to be attached to by mistake. Declaring it with no rules
+# empties it - AWS will not let it be deleted.
+resource "aws_default_security_group" "main" {
+  vpc_id = aws_vpc.main.id
+  # No ingress, no egress blocks: everything is denied.
+  tags = { Name = "${var.cluster_name}-default-DO-NOT-USE" }
 }

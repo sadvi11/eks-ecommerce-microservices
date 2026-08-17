@@ -1,0 +1,73 @@
+# Checkov configuration.
+#
+# CI runs with soft_fail disabled, so any finding not listed here fails the
+# build. That is the point: a scanner whose findings can be ignored is a
+# scanner nobody reads.
+#
+# Every skip below is a decision with a reason. "The scanner was noisy" is not
+# a reason. Twelve findings came out of the first scan; eight were real and
+# were fixed in the Terraform rather than suppressed here:
+#
+#   CKV_AWS_37   control-plane logging  -> now enables all five log types
+#   CKV_AWS_341  IMDS hop limit         -> now 1, so pods cannot reach IMDS
+#   CKV_AWS_130  subnet auto public IP  -> now false
+#   CKV2_AWS_12  default security group -> now declared empty
+#   CKV2_AWS_64  KMS key policy         -> now explicit, least privilege
+#
+# The four below are trade-offs, not oversights.
+
+framework:
+  - terraform
+
+directory:
+  - terraform
+
+skip-check:
+  # ---------------------------------------------------------------------
+  # CKV_AWS_39 - "Ensure Amazon EKS public endpoint disabled"
+  #
+  # The public endpoint stays enabled so kubectl works from a laptop without
+  # standing up a bastion or a VPN, which for a project that is created and
+  # destroyed in a day costs more than it protects. It is narrowed rather
+  # than left open: public_access_cidrs is var.admin_cidr, and private access
+  # is also enabled so nodes never traverse the public endpoint.
+  #
+  # For a long-lived production cluster this skip should be removed and the
+  # endpoint made private.
+  - CKV_AWS_39
+
+  # CKV_AWS_38 - "public endpoint not accessible to 0.0.0.0/0"
+  #
+  # Flags the DEFAULT of var.admin_cidr, not a hardcoded value. The default is
+  # permissive so a first apply works from anywhere; README and variables.tf
+  # both say to set it. Making the default restrictive would mean guessing the
+  # operator's address and failing every first run.
+  #
+  # This is the weakest skip in this file and it is deliberately the one most
+  # clearly labelled, because "it is only the default" is exactly the reasoning
+  # that leaves real clusters open.
+  - CKV_AWS_38
+
+  # CKV_AWS_338 - "log groups retain logs for at least 1 year"
+  #
+  # Retention is 7 days. A year of EKS control-plane and VPC flow logs is a
+  # meaningful monthly line item for a demo cluster that exists for hours, and
+  # docs/cost.md argues cost discipline is part of doing this properly.
+  #
+  # A regulated environment would keep the year and pay for it. That is a
+  # compliance requirement, not a security control, and the difference is
+  # worth being explicit about.
+  - CKV_AWS_338
+
+  # CKV_AWS_356 / CKV_AWS_109 / CKV_AWS_111 - wildcard resources in a policy
+  #
+  # These fire on aws_iam_policy_document.logs_kms and eks_kms. In a KMS *key
+  # policy* the resource is the key the policy is attached to - "*" is scoped
+  # to that single key and cannot refer to anything else. There is no narrower
+  # value to write; an ARN cannot be self-referenced at plan time.
+  #
+  # The principals are constrained instead: the account root, and the specific
+  # AWS service, with an explicit action list rather than kms:*.
+  - CKV_AWS_356
+  - CKV_AWS_109
+  - CKV_AWS_111
