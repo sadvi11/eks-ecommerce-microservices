@@ -67,10 +67,10 @@ data:
       requests: { cpu: 50m, memory: 128Mi }
       limits:   { memory: 512Mi }
   mysql:
-    # See values.yaml: emptyDir at the PARENT of the datadir.
-    emptyDir: /data
     persistence:
-      enabled: false
+      enabled: true
+      size: 1Gi
+      mountPath: /var/lib/mysql
     resources:
       requests: { cpu: 50m, memory: 256Mi }
       limits:   { memory: 1Gi }

@@ -106,6 +106,13 @@ spec:
             - containerPort: {{ $cfg.managementPort }}
               name: management
             {{- end }}
+          {{- if $cfg.env }}
+          env:
+            {{- range $k, $v := $cfg.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          {{- end }}
           resources:
             {{- toYaml $cfg.resources | nindent 12 }}
           startupProbe:
@@ -142,8 +149,22 @@ spec:
               mountPath: {{ required (printf "data.%s.persistence.mountPath is required" $name) $cfg.persistence.mountPath }}
               {{- end }}
           {{- end }}
-      {{- if or (and $cfg.persistence $cfg.persistence.enabled) $cfg.emptyDir }}
+          {{- if $cfg.seedConfigMap }}
+            # Scripts here run once, in filename order, on first start only -
+            # the official entrypoint skips them if the datadir is already
+            # initialised, so this is safe across restarts.
+            - name: seed
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+          {{- end }}
+      {{- if or (or (and $cfg.persistence $cfg.persistence.enabled) $cfg.emptyDir) $cfg.seedConfigMap }}
       volumes:
+        {{- if $cfg.seedConfigMap }}
+        - name: seed
+          configMap:
+            name: {{ $cfg.seedConfigMap }}
+        {{- end }}
+        {{- if or (and $cfg.persistence $cfg.persistence.enabled) $cfg.emptyDir }}
         - name: data
           {{- if $cfg.emptyDir }}
           # An empty directory over the image's own, NOT a persistent volume.
@@ -154,6 +175,7 @@ spec:
           persistentVolumeClaim:
             claimName: {{ $name }}-data
           {{- end }}
+        {{- end }}
       {{- end }}
 {{- end }}
 

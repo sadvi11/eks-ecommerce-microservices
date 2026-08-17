@@ -186,58 +186,31 @@ data:
 
   mysql:
     tier: data
-    image: rs-mysql-db
+    image: mysql
+    # The OFFICIAL image, not robotshop/rs-mysql-db.
+    #
+    # The vendor image cannot initialise: its build rewrites datadir to
+    # /data/mysql without creating it, and the lines that would have baked in
+    # an initialised database are commented out. Every mount configuration
+    # produced the same abort, which is what proved the fault was in the image
+    # rather than in the mount. Eight CI runs; the full trace is in
+    # templates/mysql-seed.yaml.
+    #
+    # With the official image the default datadir works, a PVC persists it,
+    # and the schema comes from a ConfigMap. Nothing downstream noticed the
+    # swap because what ratings and shipping actually need is the schema.
+    imageOverride: "mysql:5.7"
     port: 3306
-    # EXCEPTION - the entrypoint chowns the data directory before dropping to
-    # the mysql user. Proved necessary by:
-    #   chown: changing ownership of '/data/mysql/': Operation not permitted
-    # Note that this failed while ALREADY running as uid 0 - root without
-    # CAP_CHOWN cannot chown. That distinction is the whole reason this
-    # capability list exists.
+    # Official entrypoint chowns the datadir before dropping to the mysql user.
     runAsRoot: true
     capabilities: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
-    # NO PERSISTENT VOLUME - and this is a property of the image, not an
-    # oversight. Established by measurement, over two CI runs:
-    #
-    #   mysqld: Can't create directory '/data/mysql/' (Errcode: 17 - File exists)
-    #
-    # The entrypoint runs `mysqld --initialize`, which CREATES the datadir.
-    # Mounting a volume there makes the directory already exist, so init
-    # aborts. Mounting anywhere else leaves the real datadir on the container
-    # filesystem, so nothing persists anyway. The image also ships a seeded
-    # database that any empty volume would mask.
-    #
-    # There is no mount path that both persists and initialises for this
-    # image. So MySQL data here is ephemeral: it is re-seeded from the image
-    # on every restart, which is fine for a demo whose MySQL holds only
-    # ratings and shipping reference data.
-    #
-    # The production answer is RDS - which docs/architecture.md already argued
-    # for on backup and failover grounds before this turned up. This is the
-    # same conclusion arrived at from the operational side.
-    # An emptyDir at /data, not a PVC, and not nothing. Six CI runs to land on
-    # this, and each failure ruled out a hypothesis:
-    #
-    #   volume at /data/db      -> wrong path entirely (that is MongoDB's)
-    #   volume at /data/mysql   -> Errcode 17: the mount CREATES the datadir,
-    #                              and `mysqld --initialize` creates it too
-    #   no volume at all        -> Errcode 17 again, which was the useful one:
-    #                              it proved the directory ships in the image
-    #
-    # The upstream Dockerfile is `FROM mysql:5.7` + `VOLUME /data`, with
-    # datadir moved to /data/mysql. So /data/mysql exists in the image layer,
-    # and initialisation cannot create what already exists.
-    #
-    # An emptyDir mounted at the PARENT hides the image's copy and presents a
-    # clean /data, so init creates /data/mysql itself and the seed scripts in
-    # docker-entrypoint-initdb.d run normally.
-    #
-    # Data is therefore ephemeral and re-seeds on restart - acceptable for the
-    # ratings and shipping reference data it holds, and one more argument for
-    # RDS, which docs/architecture.md already made on backup grounds.
-    emptyDir: /data
+    seedConfigMap: mysql-seed
+    env:
+      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
     persistence:
-      enabled: false
+      enabled: true
+      size: 2Gi
+      mountPath: /var/lib/mysql   # the image default, left alone this time
     resources:
       requests: { cpu: 100m, memory: 512Mi }
       limits:   { memory: 1Gi }

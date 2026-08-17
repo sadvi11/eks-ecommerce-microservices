@@ -1,0 +1,63 @@
+{{/*
+Seed schema for MySQL.
+
+The upstream rs-mysql-db image cannot initialise. Its build script rewrites
+datadir from /var/lib/mysql to /data/mysql and never creates the directory -
+the mkdir is a comment - and the two Dockerfile lines that would have baked in
+an initialised database are commented out too. So the published image ships an
+uninitialised datadir, and the entrypoint's `mysqld --initialize` aborts with
+"Can't create directory '/data/mysql/' (Errcode: 17 - File exists)" against the
+directory the entrypoint itself just made.
+
+That was eight CI runs to pin down, and no mount configuration fixes it,
+because the fault is in the image rather than in how it is mounted.
+
+So this chart uses the official mysql:5.7 with its normal datadir and supplies
+the schema here instead. Everything downstream - the ratings service and the
+shipping service's connection - needs the schema, not the vendor image.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mysql-seed
+  labels:
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/part-of: robot-shop
+data:
+  # Runs in filename order from /docker-entrypoint-initdb.d on first start.
+  10-cities.sql: |
+    -- The shipping service resolves city names to distances against this
+    -- schema. Upstream seeds it from a 15.6 MB gzipped geo dump; pulling that
+    -- on every CI run costs minutes and proves nothing about the deployment,
+    -- so the schema is created empty here and the data is opt-in.
+    -- See docs/runbook.md to load the full dataset for a real deploy.
+    CREATE DATABASE IF NOT EXISTS cities DEFAULT CHARACTER SET 'utf8';
+    USE cities;
+    CREATE TABLE IF NOT EXISTS cities (
+      country_code CHAR(2) NOT NULL,
+      city_code    VARCHAR(20) NOT NULL,
+      name         VARCHAR(200) NOT NULL,
+      region       VARCHAR(200),
+      latitude     DECIMAL(10, 7),
+      longitude    DECIMAL(10, 7),
+      INDEX idx_name (name),
+      INDEX idx_country (country_code)
+    ) ENGINE=InnoDB;
+    CREATE TABLE IF NOT EXISTS codes (
+      country_code CHAR(2) NOT NULL,
+      name         VARCHAR(200) NOT NULL,
+      PRIMARY KEY (country_code)
+    ) ENGINE=InnoDB;
+    GRANT ALL ON cities.* TO 'shipping'@'%' IDENTIFIED BY 'secret';
+
+  20-ratings.sql: |
+    -- Verbatim from upstream mysql/scripts/20-ratings.sql.
+    CREATE DATABASE IF NOT EXISTS ratings DEFAULT CHARACTER SET 'utf8';
+    USE ratings;
+    CREATE TABLE IF NOT EXISTS ratings (
+      sku          varchar(80) NOT NULL,
+      avg_rating   DECIMAL(3, 2) NOT NULL,
+      rating_count INT NOT NULL,
+      PRIMARY KEY (sku)
+    ) ENGINE=InnoDB;
+    GRANT ALL ON ratings.* TO 'ratings'@'%' IDENTIFIED BY 'iloveit';
