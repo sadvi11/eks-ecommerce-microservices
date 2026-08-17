@@ -121,7 +121,7 @@ spec:
             tcpSocket:
               port: {{ $cfg.port }}
             periodSeconds: 20
-          {{- if and $cfg.persistence $cfg.persistence.enabled }}
+          {{- if or (and $cfg.persistence $cfg.persistence.enabled) $cfg.emptyDir }}
           volumeMounts:
             - name: data
               # Per service. This was hardcoded to /data/db - MongoDB's path -
@@ -130,13 +130,20 @@ spec:
               # filesystem. It failed with
               #   Can't create directory '/data/mysql/' (Errcode: 17 - File exists)
               # which reads like a permissions problem and is not one.
-              mountPath: {{ required (printf "data.%s.persistence.mountPath is required" $name) $cfg.persistence.mountPath }}
+              mountPath: {{ $cfg.emptyDir | default (required (printf "data.%s.persistence.mountPath is required" $name) (and $cfg.persistence $cfg.persistence.mountPath)) }}
           {{- end }}
-      {{- if and $cfg.persistence $cfg.persistence.enabled }}
+      {{- if or (and $cfg.persistence $cfg.persistence.enabled) $cfg.emptyDir }}
       volumes:
         - name: data
+          {{- if $cfg.emptyDir }}
+          # An empty directory over the image's own, NOT a persistent volume.
+          # See values.yaml - this exists to hide a directory baked into the
+          # image, which is a different job from persisting data.
+          emptyDir: {}
+          {{- else }}
           persistentVolumeClaim:
             claimName: {{ $name }}-data
+          {{- end }}
       {{- end }}
 {{- end }}
 

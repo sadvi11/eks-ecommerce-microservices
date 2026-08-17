@@ -67,7 +67,8 @@ data:
       requests: { cpu: 50m, memory: 128Mi }
       limits:   { memory: 512Mi }
   mysql:
-    # See values.yaml: this image cannot take a volume at its datadir.
+    # See values.yaml: emptyDir at the PARENT of the datadir.
+    emptyDir: /data
     persistence:
       enabled: false
     resources:

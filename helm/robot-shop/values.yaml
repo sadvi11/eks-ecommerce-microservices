@@ -215,6 +215,27 @@ data:
     # The production answer is RDS - which docs/architecture.md already argued
     # for on backup and failover grounds before this turned up. This is the
     # same conclusion arrived at from the operational side.
+    # An emptyDir at /data, not a PVC, and not nothing. Six CI runs to land on
+    # this, and each failure ruled out a hypothesis:
+    #
+    #   volume at /data/db      -> wrong path entirely (that is MongoDB's)
+    #   volume at /data/mysql   -> Errcode 17: the mount CREATES the datadir,
+    #                              and `mysqld --initialize` creates it too
+    #   no volume at all        -> Errcode 17 again, which was the useful one:
+    #                              it proved the directory ships in the image
+    #
+    # The upstream Dockerfile is `FROM mysql:5.7` + `VOLUME /data`, with
+    # datadir moved to /data/mysql. So /data/mysql exists in the image layer,
+    # and initialisation cannot create what already exists.
+    #
+    # An emptyDir mounted at the PARENT hides the image's copy and presents a
+    # clean /data, so init creates /data/mysql itself and the seed scripts in
+    # docker-entrypoint-initdb.d run normally.
+    #
+    # Data is therefore ephemeral and re-seeds on restart - acceptable for the
+    # ratings and shipping reference data it holds, and one more argument for
+    # RDS, which docs/architecture.md already made on backup grounds.
+    emptyDir: /data
     persistence:
       enabled: false
     resources:
