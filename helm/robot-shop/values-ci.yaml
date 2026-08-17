@@ -67,10 +67,9 @@ data:
       requests: { cpu: 50m, memory: 128Mi }
       limits:   { memory: 512Mi }
   mysql:
+    # See values.yaml: this image cannot take a volume at its datadir.
     persistence:
-      enabled: true
-      size: 1Gi
-      mountPath: /data/mysql
+      enabled: false
     resources:
       requests: { cpu: 50m, memory: 256Mi }
       limits:   { memory: 1Gi }

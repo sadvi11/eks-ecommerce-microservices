@@ -213,6 +213,14 @@ falls apart under the first real question.
   are all things a managed service does and this does not.
 - **Single-replica databases.** No HA. A real topology is an operator or a
   managed service, not a higher replica count.
+- **MySQL data is ephemeral.** Not a shortcut — the upstream image cannot take
+  a persistent volume at its datadir. `mysqld --initialize` *creates*
+  `/data/mysql`, so mounting a volume there makes it already exist and init
+  aborts with `Errcode: 17 - File exists`; mounting anywhere else means the
+  real datadir stays on the container filesystem and nothing persists. It
+  re-seeds from the image on restart, which is acceptable for reference data
+  and is another argument for RDS. MongoDB and Redis do persist, and CI proves
+  Redis survives a pod restart.
 - **NetworkPolicies are rendered and schema-validated but not enforced in CI** —
   kind's default CNI ignores them. They are real on EKS, where the VPC CNI
   enforces them.
