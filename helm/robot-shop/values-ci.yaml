@@ -3,7 +3,7 @@
 # A GitHub Actions runner has 2 vCPU and ~7 GB of RAM. The production values
 # request roughly 1.1 CPU and 2.5 GB before overhead, which schedules but
 # leaves nothing for the kind control plane. These overrides drop replicas to
-# 1 and trim requests so all thirteen workloads fit on one node.
+# 1 and trim requests so all twelve workloads fit on one node.
 #
 # Replicas are the only behavioural difference. Probes, security context,
 # network policy and topology are identical to production, because those are

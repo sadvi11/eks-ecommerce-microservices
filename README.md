@@ -26,7 +26,7 @@ screenshot is not evidence.
 
 | Claim | How it is proven | Where |
 |---|---|---|
-| All 13 workloads start and reach Ready | kind cluster in CI, `rollout status` on every one | [`ci.yml`](.github/workflows/ci.yml) |
+| All 12 workloads start and reach Ready | kind cluster in CI, `rollout status` on every one | [`ci.yml`](.github/workflows/ci.yml) |
 | The tiers can actually talk to each other | Cross-tier smoke tests — presentation→application→data | same |
 | **The cart survives a pod restart** | CI writes a key, **deletes the Redis pod**, asserts the key came back | same |
 | Every workload is non-root, no privilege escalation, caps dropped | Rendered manifests parsed and asserted, all 13 | same |
@@ -253,7 +253,7 @@ locally on kind, using the same chart. That is what CI does on every commit.
 **Free — the whole stack on your laptop:**
 ```bash
 make check      # helm lint, terraform validate — no AWS account
-make kind-up    # 13 workloads on a local kind cluster
+make kind-up    # 12 workloads on a local kind cluster
 kubectl port-forward -n robot-shop svc/web 8080:8080
 make kind-down
 ```
