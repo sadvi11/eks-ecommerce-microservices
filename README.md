@@ -96,7 +96,7 @@ that is the claim, the test has to actually restart it.
 
 ```mermaid
 flowchart TB
-    User([User]) --> ALB[AWS ALB<br/>Ingress Controller]
+    User(["User"]) --> ALB["AWS ALB<br/>Ingress Controller"]
 
     subgraph EKS["Amazon EKS — private node group, 2 AZs"]
         ALB --> WEB["<b>web</b> · nginx<br/>presentation tier"]
@@ -128,12 +128,19 @@ flowchart TB
         MQ --> DSP
     end
 
-    style WEB fill:#4A90D9,color:#fff
-    style ALB fill:#FF9900,color:#fff
-    style MDB fill:#13AA52,color:#fff
-    style SQL fill:#00758F,color:#fff
-    style RDS fill:#DC382D,color:#fff
-    style MQ fill:#FF6600,color:#fff
+    linkStyle default stroke:#64748b,stroke-width:1.5px
+    classDef default fill:#f8fafc,stroke:#64748b,stroke-width:2px,color:#0f172a
+    classDef aws   fill:#fff7ed,stroke:#c2410c,stroke-width:3px,color:#7c2d12
+    classDef data  fill:#ecfdf5,stroke:#047857,stroke-width:3px,color:#064e3b
+    classDef k8s   fill:#eef2ff,stroke:#1d4ed8,stroke-width:3px,color:#1e3a8a
+    classDef warn  fill:#fef3c7,stroke:#b45309,stroke-width:3px,color:#78350f
+    class ALB aws
+    class WEB k8s
+    class MDB,SQL,RDS data
+    class MQ warn
+    style EKS fill:#eef2ff,stroke:#1d4ed8,stroke-width:3px,color:#1e3a8a
+    style APP fill:#f1f5f9,stroke:#475569,stroke-width:2px,color:#0f172a
+    style DATA fill:#ecfdf5,stroke:#047857,stroke-width:3px,color:#064e3b
 ```
 
 **Presentation** takes user traffic and proxies inward. **Application** holds
