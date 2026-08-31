@@ -19,6 +19,31 @@ work here.**
 
 ---
 
+## Well-Architected review
+
+Reviewed against the six pillars of the
+[AWS Well-Architected Framework](https://docs.aws.amazon.com/wellarchitected/latest/framework/the-pillars-of-the-framework.html).
+A review is a conversation about trade-offs, not a scorecard, so the gaps are
+listed with the same weight as what is addressed.
+
+| Pillar | What is implemented | Where it falls short |
+|---|---|---|
+| **Operational excellence** | Everything is code — Terraform for the cluster, one Helm chart for all 12 workloads. 21-step CI deploys the whole stack to a throwaway cluster on every commit, then **breaks it on purpose** and asserts recovery. CloudWatch log groups for the cluster, VPC and KMS. | No runbooks in this repo; the incident practice lives in [sre-incident-practice](https://github.com/sadvi11/sre-incident-practice). No dashboards defined as code. |
+| **Security** | IRSA per ServiceAccount, so the EBS CSI driver and ALB controller hold their own roles rather than the node role holding both. Default security group locked to deny-all. VPC flow logs. KMS keys for secrets at rest. NetworkPolicy generated from the declared `dependsOn` graph, so allowed paths cannot drift from documented ones. Checkov in CI. Private node group. | No secrets manager integration — Kubernetes Secrets are base64, not encrypted by a KMS-backed provider. No image signing or admission control. No pod security admission policy enforced cluster-wide. |
+| **Reliability** | Two availability zones. Managed node group with min/max/desired sizing. PodDisruptionBudgets **only for services that actually have redundancy** — a PDB on a single-replica service blocks node drains rather than protecting anything. `Recreate` for the ReadWriteOnce databases, because a rolling update deadlocks on a volume that attaches to one node. | **Single region, and no disaster recovery.** No stated RTO or RPO. The databases are single-instance with no backup or restore path — this is a demonstration topology, not a durable one. |
+| **Performance efficiency** | Horizontal Pod Autoscaler configured. Requests and limits set per workload, so the scheduler places on real numbers. Cache tier separated from the application tier. | **No load testing, so the autoscaler thresholds are reasoned rather than measured.** No right-sizing evidence — the resource values are estimates. |
+| **Cost optimization** | An AWS Budget defined in Terraform (`budget.tf`). A **nightly teardown workflow**, because the expensive failure mode of a learning cluster is forgetting it exists. CI runs against `kind` rather than EKS, so the test loop costs nothing. Single NAT gateway, deliberately — per-AZ NAT is correct for production and unjustifiable here. | No Spot capacity, no Savings Plan modelling, no per-namespace cost allocation. |
+| **Sustainability** | Scale-to-need through the HPA, and the teardown means nothing runs idle overnight. | **Nothing deliberate.** No Graviton, no region selection on carbon intensity, no measurement. Listing this as addressed would be dishonest. |
+
+**The honest summary:** strong on operational excellence and security, adequate on
+reliability for what it is, weakest on sustainability and disaster recovery. The
+single-region, no-backup posture is a deliberate scope decision for a portfolio
+workload — but it is the first thing that would have to change before anything
+like this ran for real, and pretending otherwise would be the kind of claim this
+repository exists to argue against.
+
+---
+
 ## What is actually proven, and by what
 
 This is the part worth reading, because "I deployed it" is a claim and a
